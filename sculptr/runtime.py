@@ -13,6 +13,7 @@ from typing import Any, Iterable, Mapping
 
 import json
 import os
+import re
 from pathlib import Path
 
 from .runtime_manifest import ARTIFACTS, LICENSES, PROFILES, RUNNER_VERSION, artifact_identity
@@ -174,6 +175,77 @@ def environment_isolation(environment, payload, *, os_name: str | None = None) -
         if problems
         else f"launcher {expected}, prefix {root}, no foreign package trees",
     }
+
+
+# A wheel file name is ``<distribution>-<version>-<abi tags>.whl``, so the
+# distribution is everything before the first hyphen that opens a version:
+# ``torch-2.5.1+cu124-cp310-cp310-win_amd64.whl`` -> ``torch``, and
+# ``spconv_cu124-2.3.7-cp310-...`` -> ``spconv_cu124`` (the CUDA line is part
+# of that distribution's own name, spelled with an underscore).
+_WHEEL_DISTRIBUTION = re.compile(r"([A-Za-z][A-Za-z0-9_.]*?)-(?=\d)")
+
+
+def environment_name(profile: str) -> str:
+    """Name the environment a worker profile runs in, from the stack it pins.
+
+    The name is derived and never hand-written, because an environment IS the
+    stack it carries: two profiles that pin the same CPython line, the same
+    CUDA line and the same torch build land in the same venv -- so that venv,
+    its wheels, its PyPI pins and its uv cache are built and installed once
+    instead of once per worker -- and two profiles that pin different builds
+    cannot land in one venv at all. Today that keeps Hi3DGen apart on
+    evidence, not on a hunch: it pins torch 2.4.0+cu124 while the Hunyuan
+    workers pin 2.5.1+cu124, and its ``spconv_cu124`` 2.3.7 and xformers
+    wheels are compiled against that older ABI (the health probe cross-check
+    refuses them against another torch build), so one shared environment would
+    force uv to pick one torch build for a worker that needs the other. A
+    re-pin of any of these three values names a fresh environment rather than
+    mutating one a running worker is already using.
+    """
+    info = PROFILES[profile]
+    return f"stack-{info['python']}-{info['cuda']}-torch-{str(info['torch']).split('+', 1)[0]}"
+
+
+def environment_groups(profiles: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """Group the profiles that share ONE environment, keyed by environment name.
+
+    Canonical profile order, so a panel redraw or a reconnect that submits the
+    same selection in another order builds the same groups in the same order.
+    """
+    wanted = {str(name) for name in profiles}
+    unknown = tuple(name for name in wanted if name not in PROFILES)
+    if unknown:
+        raise ValueError(f"No pinned worker profile(s): {', '.join(sorted(unknown))}")
+    ordered = tuple(name for name in PROFILES if name in wanted)
+    grouped: dict[str, list[str]] = {}
+    for name in ordered:
+        grouped.setdefault(environment_name(name), []).append(name)
+    return {name: tuple(group) for name, group in grouped.items()}
+
+
+def pinned_build_conflicts(entries: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Report pinned wheels that would put two builds of one distribution in one environment.
+
+    This is a manifest contradiction, not a condition the user can act on from
+    a card: two profiles that declare the same stack cannot also pin two
+    versions of the same wheel. The report names the distribution and both
+    builds so the pin can be re-pinned or the workers split apart, and the
+    installer asks for it BEFORE uv runs, so no environment is left half-built.
+    """
+    builds: dict[str, set[str]] = {}
+    for entry in entries:
+        target = str(entry.get("local_path") or entry.get("target") or "")
+        match = _WHEEL_DISTRIBUTION.match(Path(target).name)
+        if not match:
+            continue
+        builds.setdefault(match.group(1), set()).add(
+            str(entry.get("revision") or entry.get("size") or target)
+        )
+    return tuple(
+        f"{name}: {', '.join(sorted(values))}"
+        for name, values in builds.items()
+        if len(values) > 1
+    )
 
 
 def plan(platform: str, profile: str) -> tuple[dict[str, Any], ...]:
@@ -340,6 +412,9 @@ __all__ = [
     "environment_launcher",
     "environment_interpreter",
     "environment_isolation",
+    "environment_name",
+    "environment_groups",
+    "pinned_build_conflicts",
     "plan",
     "eligible_profiles",
     "estimate",

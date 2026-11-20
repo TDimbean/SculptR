@@ -210,7 +210,11 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             depends_on=("cpython-3.10-win",),
             license="mit",
             source=f"{_TORCH_INDEX}/torch index #sha256 and Content-Length",
-            note="Hi3DGen pins torch 2.4.0; it is never upgraded globally for another worker.",
+            note=(
+                "Hi3DGen pins torch 2.4.0, so this stack gets its own environment: "
+                "the Hunyuan workers pin 2.5.1+cu124 and one venv cannot carry "
+                "both builds. Nothing is upgraded in place for another worker."
+            ),
         ),
         _artifact(
             artifact_id="torchvision-0.19.0-cu124-win",
@@ -410,13 +414,19 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
     ),
 }
 
-# Per-profile environment roots. Two venvs keep torch 2.5.1+cu124 (Hunyuan) and
-# torch 2.4.0+cu124 (Hi3DGen) apart: a worker never inherits another worker's
-# torch build, and one worker's upgrade can never silently move another.
+# Worker environments are named by the stack they carry, not by the worker:
+# ``runtime.environment_name`` derives the name from the three pins below, so
+# two workers that agree on CPython, CUDA line and torch build share ONE venv
+# and build, install and credit that stack once, while a worker whose pins
+# differ lands in its own. Nothing here hand-writes an environment name, so
+# two workers can never be pointed at one venv that cannot hold both stacks.
+# Today the pins split the workers apart on evidence: Hi3DGen needs torch
+# 2.4.0+cu124 and its ``spconv_cu124`` 2.3.7 / xformers wheels are compiled
+# against that ABI, while the Hunyuan workers pin 2.5.1+cu124, and one venv
+# cannot carry two builds of torch.
 PROFILES: dict[str, dict[str, Any]] = {
     "hunyuan": {
         "name": "Hunyuan3D geometry worker",
-        "env": "hunyuan-v1",
         "python": "cpython-3.10",
         "torch": "2.5.1+cu124",
         "cuda": "cu124",
@@ -433,7 +443,6 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
     "hi3d": {
         "name": "Hi3DGen detail-enhancement worker",
-        "env": "hi3d-v1",
         "python": "cpython-3.10",
         "torch": "2.4.0+cu124",
         "cuda": "cu124",

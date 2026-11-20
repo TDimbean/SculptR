@@ -17,6 +17,13 @@ observed to fail in the field:
 Artifacts are shared across worker profiles by verified identity: the same
 pinned URL+digest counts its bytes once, so a plan that lists CPython for two
 profiles credits ~40 MB once, not twice.
+
+Environments are shared the same way, by pinned stack rather than by worker:
+workers that pin the same CPython line, CUDA line and torch build run in ONE
+venv that is created, installed and credited a single time, and a worker whose
+pins disagree keeps its own environment, because one venv cannot hold two
+builds of the same package and uv must never pick one for a worker that needs
+the other.
 """
 
 from __future__ import annotations
@@ -41,9 +48,11 @@ from ..runtime import (
     RUNNER_MODEL_ID,
     STATE_FILE,
     eligible_profiles,
+    environment_groups,
     environment_isolation,
     journal_entries,
     license_gate,
+    pinned_build_conflicts,
     plan,
     read_state,
     runner_root,
@@ -775,12 +784,19 @@ class RunnerInstaller:
         return tools
 
     def _build_environments(self, report, holder: MutableMapping[str, Any], profiles) -> dict:
-        """Create one isolated venv per worker and install its pinned stack.
+        """Build one environment per pinned stack and install its pinned wheels.
 
-        uv builds the environment from local wheel paths it is given absolutely,
-        and nothing here is added to a PATH: the runner is reachable only through
-        these absolute interpreter paths, so another Python on the machine can
-        never be selected by accident.
+        Compatible workers share an environment: the name comes from the stack
+        they pin, so profiles that agree are grouped, that venv is created once,
+        and uv is asked ONCE for the union of that group's wheels and PyPI pins
+        -- the shared interpreter, its packages and its uv cache are built,
+        installed and credited a single time. Workers whose pins disagree keep
+        their own environment, because one venv cannot hold two builds of the
+        same package: today torch 2.5.1+cu124 for the Hunyuan workers and
+        torch 2.4.0+cu124 for Hi3DGen land in separate venvs, and uv is never
+        asked to choose which of the two the other worker runs on. Nothing is
+        added to a PATH: the runner stays reachable only through the absolute
+        interpreter paths recorded here.
         """
         tools = self._tools(holder)
         if "uv" not in tools or "python" not in tools:
@@ -797,42 +813,93 @@ class RunnerInstaller:
         cache.mkdir(parents=True, exist_ok=True)
         env_environment = _child_environment(UV_CACHE_DIR=str(cache))
         manifest = tuple(holder["record"].get("manifest") or ())
+        groups = environment_groups(profiles)
         environments: dict[str, dict[str, Any]] = {}
-        for profile in profiles:
-            name = PROFILES[profile]["env"]
-            env_dir = self.root / "envs" / name
-            report("running", "installing", f"Building the {PROFILES[profile]['name']} environment")
-            code, out, err = _spawn(
-                [str(uv), "venv", str(env_dir), "--python", str(base_python)],
-                cwd=self.root,
-                env=env_environment,
-                timeout=RUNTIME_SUBPROCESS_TIMEOUT,
-            )
-            if code != 0:
-                raise RuntimeSetupError(
-                    "environment_failed",
-                    f"uv could not create the isolated environment for {profile}: "
-                    f"{redact(err or out)[:300]}",
-                    artifact=name,
+        for name, group in groups.items():
+            labels = ", ".join(PROFILES[profile]["name"] for profile in group)
+            if len(group) > 1:
+                self._log_event(
+                    "environments_shared",
+                    environment=name,
+                    profiles=", ".join(group),
+                    note="one pinned stack, one environment, built and installed once",
                 )
+            env_dir = self.root / "envs" / name
             venv_python = env_dir / ("Scripts" if os.name == "nt" else "bin") / (
                 "python.exe" if os.name == "nt" else "python"
             )
+            already_there = (env_dir / "pyvenv.cfg").is_file()
+            if already_there and venv_python.is_file():
+                # Measured against uv on this machine: creating an environment
+                # over one that exists exits 2 ("A virtual environment already
+                # exists at ..."), so an environment an earlier pass finished is
+                # reused rather than rebuilt -- a Resume or a Repair must never
+                # delete a stack that works, and its health checks still decide
+                # whether that launcher is really this environment's own.
+                report("running", "installing", f"Reusing the {labels} environment")
+                self._log_event(
+                    "environment_reused",
+                    environment=name,
+                    profiles=", ".join(group),
+                    note="an earlier pass built it; the health checks still verify it",
+                )
+            else:
+                # A marked environment whose launcher is gone is half-built: it
+                # is cleared and recreated, never trusted, and never left as a
+                # directory uv would refuse to write over.
+                flags = ("--clear",) if already_there else ()
+                report("running", "installing", f"Building the {labels} environment")
+                code, out, err = _spawn(
+                    [str(uv), "venv", str(env_dir), "--python", str(base_python), *flags],
+                    cwd=self.root,
+                    env=env_environment,
+                    timeout=RUNTIME_SUBPROCESS_TIMEOUT,
+                )
+                if code != 0:
+                    raise RuntimeSetupError(
+                        "environment_failed",
+                        f"uv could not create the environment {name} for {labels}: "
+                        f"{redact(err or out)[:300]}",
+                        artifact=name,
+                    )
             if not venv_python.is_file():
                 raise RuntimeSetupError(
                     "environment_python_missing",
-                    f"The environment for {profile} has no interpreter at {venv_python}; "
+                    f"The environment {name} for {labels} has no interpreter at {venv_python}; "
                     "press Repair to rebuild it.",
                     artifact=name,
                 )
-            wheels = tuple(
-                str(contained_path(self.root, entry["local_path"]))
+            group_wheels = tuple(
+                entry
                 for entry in manifest
-                if entry.get("kind") == "wheel" and profile in (entry.get("profiles") or ())
+                if entry.get("kind") == "wheel"
+                and any(profile in (entry.get("profiles") or ()) for profile in group)
+            )
+            conflicts = pinned_build_conflicts(group_wheels)
+            if conflicts:
+                # Checked before uv is asked, so a contradictory manifest cannot
+                # leave an environment holding one of two pinned builds.
+                raise RuntimeSetupError(
+                    "environment_dependency_conflict",
+                    f"One environment cannot carry two builds of the same package: "
+                    + "; ".join(conflicts)
+                    + f". The workers that pin them are {labels}; nothing was installed "
+                    f"into {name}. Re-pin the manifest or keep these workers on separate stacks.",
+                    artifact=name,
+                )
+            wheels = tuple(
+                dict.fromkeys(
+                    str(contained_path(self.root, entry["local_path"])) for entry in group_wheels
+                )
+            )
+            pins = tuple(
+                dict.fromkeys(
+                    pin for profile in group for pin in PROFILES[profile].get("pypi_pins", ())
+                )
             )
             code, out, err = _spawn(
                 [str(uv), "pip", "install", "--python", str(venv_python), "--link-mode", "copy",
-                 *wheels, *PROFILES[profile].get("pypi_pins", ())],
+                 *wheels, *pins],
                 cwd=self.root,
                 env=env_environment,
                 timeout=RUNTIME_SUBPROCESS_TIMEOUT * 4,
@@ -840,12 +907,16 @@ class RunnerInstaller:
             if code != 0:
                 raise RuntimeSetupError(
                     "wheel_install_failed",
-                    f"uv refused the pinned wheels for {profile}: {redact(err or out)[:300]}. "
+                    f"uv refused the pinned wheels for {labels} in {name}: {redact(err or out)[:300]}. "
                     "The pinned stack is checked against this interpreter; nothing was "
                     "substituted silently.",
                     artifact=name,
                 )
-            for optional in PROFILES[profile].get("optional_pypi_pins", ()):
+            for optional in dict.fromkeys(
+                pin
+                for profile in group
+                for pin in PROFILES[profile].get("optional_pypi_pins", ())
+            ):
                 code, out, err = _spawn(
                     [str(uv), "pip", "install", "--python", str(venv_python), optional],
                     cwd=self.root,
@@ -855,17 +926,23 @@ class RunnerInstaller:
                 if code != 0:
                     self._log_event(
                         "optional_dependency_skipped",
-                        profile=profile,
+                        profiles=", ".join(group),
+                        environment=name,
                         spec=optional,
                         detail=redact(err or out)[:200],
                     )
-            environments[profile] = {
+            record = {
                 "env": name,
                 "directory": str(env_dir),
                 "python": str(venv_python),
                 "uv": str(uv),
                 "base_python": str(base_python),
             }
+            # Every worker of a shared group reads back the same launcher, so
+            # ``daemon._inference`` verifies each one through
+            # ``runtime.environment_interpreter`` against that one directory.
+            for profile in group:
+                environments[profile] = dict(record)
         return environments
 
     def _health(self, report, holder, profiles, environments) -> dict:
@@ -1006,6 +1083,11 @@ class RunnerInstaller:
         carried = previous.get("profiles") or {}
         merged: dict[str, dict] = {}
         for profile in profiles:
+            # Several workers can name the same environment now that compatible
+            # stacks share one venv: each entry keeps its own health, but the
+            # env/directory/python triple is identical for workers of one stack,
+            # which is what lets ``daemon._inference`` verify each worker against
+            # that one launcher for free.
             merged[profile] = {
                 "env": environments[profile]["env"],
                 "directory": environments[profile]["directory"],
@@ -1080,24 +1162,41 @@ class RunnerInstaller:
     def uninstall(self, report, cancelled) -> dict:
         """Explicit removal of runner-owned environments; weights and caches stay.
 
-        Only environment directories are deleted, and only when every profile
-        that used them is being uninstalled: a runtime that is still serving
-        another worker is never removed as a side effect.
+        Only environment directories are deleted, and the deletion is driven by
+        the directory, not by the worker: an environment that several workers
+        share is removed once, named for every worker it carries, and never a
+        second time for the next worker that runs on it. A runtime still serving
+        a worker that is not being uninstalled is never touched.
         """
         state = read_state(self.models_directory) or {}
         recorded = state.get("profiles") or {}
+        # Which workers each environment directory serves, now that compatible
+        # stacks share one directory.
+        served: dict[str, list[str]] = {}
+        for profile, info in recorded.items():
+            directory = info.get("directory")
+            if directory:
+                served.setdefault(str(Path(directory)), []).append(profile)
         removed: list[str] = []
+        deleted: set[str] = set()
         for profile, info in recorded.items():
             if cancelled():
                 raise CancelledError()
             directory = info.get("directory")
-            label = PROFILES.get(profile, {}).get("name", profile)
             if directory:
                 target = Path(directory)
-                if target.parent == self.root / "envs" and target.exists():
-                    report("running", "uninstalling", f"Removing the {label} environment")
-                    shutil.rmtree(target, ignore_errors=True)
-                    removed.append(profile)
+                key = str(target)
+                if target.parent == self.root / "envs":
+                    if key not in deleted and target.exists():
+                        names = ", ".join(
+                            PROFILES.get(worker, {}).get("name", worker)
+                            for worker in served.get(key, [profile])
+                        )
+                        report("running", "uninstalling", f"Removing the {names} environment")
+                        shutil.rmtree(target, ignore_errors=True)
+                        deleted.add(key)
+                    if key in deleted:
+                        removed.append(profile)
             info["healthy"] = False
         state["profiles"] = recorded
         state["runner_version"] = None

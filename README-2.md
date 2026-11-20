@@ -149,14 +149,14 @@ Runtime artifacts are installed under the models directory, in a user-writable l
 └── .sculptr/
     ├── runner/
     │   ├── envs/
-    │   │   ├── hunyuan-v1/          # worker environment for Hunyuan workflows
-    │   │   └── hi3d-v1/             # worker environment for Hi3D enhancement
+    │   │   ├── stack-cpython-3.10-cu124-torch-2.5.1/  # shared environment: every worker that pins torch 2.5.1+cu124
+    │   │   └── stack-cpython-3.10-cu124-torch-2.4.0/  # Hi3DGen's own environment: it pins torch 2.4.0+cu124
     │   └── state.json               # what is installed and healthy
     ├── downloads/                   # durable transfer journal
     └── jobs/                        # engine job archives
 ```
 
-Nothing global is touched: the pinned private `uv` binary, the CPython 3.10 build, and the PyTorch CUDA wheels are referenced by absolute path, never added to `PATH`, and never re-used across workers.
+Nothing global is touched: the pinned private `uv` binary, the CPython 3.10 build, and the PyTorch CUDA wheels are referenced by absolute path and never added to `PATH`. Environments are named by the stack they carry, not by the worker: workers that pin the same CPython line, CUDA line, and torch build run in **one** environment that is created, installed, and counted once. A worker whose pins disagree keeps its own environment, because one environment cannot hold two builds of the same package — the Hunyuan workers pin torch `2.5.1+cu124` while Hi3DGen pins `2.4.0+cu124` with `spconv_cu124` 2.3.7 and xformers wheels compiled against that older ABI, and uv would otherwise have to choose which torch build the other worker runs on. Nothing is shared across a conflicting pin, and no wheel is upgraded in place for another worker.
 
 **Notice acceptance, and what stays blocked.** The Runner card records that you accept the licenses it names: the Tencent Hunyuan 3D Community License Agreement for the Hunyuan workers and the MIT license for the Hi3DGen code. That acceptance is your own declaration — nothing is looked up from an IP address, a clock or a locale, and nothing is guessed on your behalf. Until you accept, the workers stay blocked on the card with the notice and its link shown next to them, and nothing is fetched. The upstream's own access controls stay with the upstream: a gated or authenticated repository, or a source that went away, comes back as an ordinary, actionable download error where the bytes are fetched. A permissive code license never grants rights over model weights; weights stay a separate download control on the model cards.
 
@@ -369,9 +369,9 @@ Any other output is rejected by the inference runner.
     │   └── jobs/<job-id>/      # Inference request and runtime state
     ├── inputs/                 # Temporary GLB exports from Blender
     ├── outputs/<uuid>/         # Generated GLB outputs
-    ├── runtime/
-    │   ├── hunyuan/            # External Hunyuan Python environment
-    │   └── hi3d/               # External Hi3D Python environment
+    ├── runner/
+    │   └── envs/<stack>/       # One external Python environment per pinned stack
+    │                           #   (torch 2.5.1+cu124 workers and Hi3DGen's 2.4.0+cu124 stack are separate)
     └── session/<nonce>/
         ├── commands/           # Commands from Blender
         ├── states/             # Job state from the engine
@@ -476,7 +476,7 @@ The Blender-facing control plane uses Blender's Python API and the Python standa
 
 ## Current limitations
 
-- Runtime environment creation and backend installation are not implemented.
+- Provisioning has never run to completion on this machine: one Runner action creates the environments, installs the pinned wheels and runs the child health checks, but no uv build, CUDA query, checkpoint fetch or mesh export has been observed on real hardware yet, so the pinned cu124 stack is still proven only by those checks, not by an earlier install.
 - There is no text-prompt input; generation is image-driven.
 - Results are imported manually and do not replace source objects automatically.
 - Installed model status is session-derived and must be checked again after a new engine session.

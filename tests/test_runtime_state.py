@@ -16,7 +16,7 @@ from pathlib import Path
 
 from sculptr import runtime
 from sculptr.runtime import STATE_FILE, read_state, runner_root
-from sculptr.runtime_manifest import PROFILES, RUNNER_VERSION
+from sculptr.runtime_manifest import RUNNER_VERSION
 from sculptr.transfers import IntentJournal, TransferStateJournal
 from sculptr.engine.runtime_setup import RunnerInstaller
 
@@ -31,7 +31,7 @@ def _installer(models_root: str):
 
 
 def _environment(profile: str, models_root: str) -> dict:
-    name = PROFILES[profile]["env"]
+    name = runtime.environment_name(profile)
     directory = Path(models_root) / ".sculptr" / "runner" / "envs" / name
     return {
         "env": name,
