@@ -207,6 +207,18 @@ CATALOG: dict[str, ModelSpec] = {
 MODELS = CATALOG
 
 
+# The catalog identities that carry a geometry implementation, and the rule that
+# picks one: the extra views are the multiview route, whose pin pair (hunyuan3d-dit-v2-mv
+# + hunyuan3d-vae-v2-0) is the Hunyuan3D 2.0 shape code, while a single main image runs
+# the Hunyuan3D 2.1 pair (hunyuan3d-dit-v2-1 + hunyuan3d-vae-v2-1). The identity travels
+# in the generate command, and the worker (engine/sculptr_hunyuan_backend.py) reads it
+# there and refuses anything else -- the implementation is never guessed from which
+# checkpoints happen to be installed, because the two generations resolve their weight
+# files differently (safetensors against ckpt) and import different upstream packages.
+def geometry_model_id(multiview: bool) -> str:
+    return "hunyuan_mv" if multiview else "hunyuan"
+
+
 def get_model(model_id: str) -> ModelSpec:
     try:
         return CATALOG[model_id]

@@ -58,6 +58,7 @@ from ..runtime import (
     runner_root,
 )
 from ..runtime_manifest import (
+    ADAPTERS,
     ARTIFACTS,
     PROFILES,
     RUNNER_VERSION,
@@ -905,6 +906,7 @@ class RunnerInstaller:
                         spec=optional,
                         detail=redact(err or out)[:200],
                     )
+            self._install_adapters(report, holder, group, env_dir)
             record = {
                 "env": name,
                 "directory": str(env_dir),
@@ -918,6 +920,118 @@ class RunnerInstaller:
             for profile in group:
                 environments[profile] = dict(record)
         return environments
+
+    def _install_adapters(self, report, holder, group, env_dir) -> None:
+        """Install the pinned adapter code into the environment's own site-packages.
+
+        An unpacked archive is not importable: the worker resolves packages
+        through the environment it was launched from, and the isolation health
+        check refuses a search path that reaches any tree outside it. So the
+        pinned geometry code is copied out of the verified unpacked archive and
+        into THIS environment, which is also what removes upstream's own
+        ``sys.path.insert`` need -- 2.1's geometry package is the inner
+        ``hy3dshape/hy3dshape`` directory, installed here under the plain name.
+
+        The copy is stated as a contract per adapter in ``ADAPTERS`` (source
+        inside the archive against destination under ``site-packages``), and the
+        tree is checked against ``members`` first: those are exactly the files
+        upstream's own ``__init__.py`` relative-imports at the pinned revision,
+        so a tree that lost one is refused by name here instead of handing the
+        worker a package whose import dies mid-inference. Code with no stated
+        contract stays unpacked-only -- inventing an import path for it would be
+        a guess, and nothing imports it yet.
+
+        Idempotent like the tools around it: the archive payload and its
+        ``.unpacked`` tree stay on disk, a completed install carries its own
+        marker, and a re-run credits it without touching the environment.
+        """
+        site = env_dir / "site-packages"
+        manifest = tuple(holder["record"].get("manifest") or ())
+        codes = tuple(dict.fromkeys(
+            code
+            for profile in group
+            for code in PROFILES[profile].get("adapters", ())
+        ))
+        for code in codes:
+            adapter = ADAPTERS.get(code)
+            if adapter is None:
+                raise RuntimeSetupError(
+                    "adapter_unknown",
+                    f"Worker profiles {', '.join(group)} pin adapter code {code}, which names no "
+                    f"pinned repository: {', '.join(sorted(ADAPTERS))}. Re-pin the manifest.",
+                    artifact=code,
+                )
+            contract = tuple(adapter.get("install") or ())
+            if not contract:
+                self._log_event(
+                    "adapter_unpack_only",
+                    adapter=code,
+                    note="no pinned import contract is stated, so nothing is installed",
+                )
+                continue
+            source = None
+            for entry in manifest:
+                if entry.get("kind") != "source_archive":
+                    continue
+                if str(entry.get("revision") or "") != adapter["revision"]:
+                    continue
+                source = entry
+                break
+            if source is None:
+                raise RuntimeSetupError(
+                    "adapter_not_provisioned",
+                    f"{code}: no source archive at revision {adapter['revision']} was transferred into "
+                    f"this runner, so its geometry code cannot be installed; press Repair on the Runner "
+                    f"card to re-provision it.",
+                    artifact=code,
+                )
+            unpacked = Path(str(contained_path(self.root, source["local_path"])) + ".unpacked")
+            absent = [
+                member
+                for member in tuple(adapter.get("members") or ())
+                if not (unpacked / member).exists()
+            ]
+            if absent:
+                raise RuntimeSetupError(
+                    "adapter_tree_incomplete",
+                    f"{code}: the unpacked tree for revision {adapter['revision']} is missing "
+                    + "; ".join(absent)
+                    + f", so upstream's own eager-import contract for {adapter['import_package']} "
+                    "cannot be met at that revision; press Repair to re-provision the adapter code",
+                    artifact=code,
+                )
+            if (site / f".sculptr-adapter-{code}").is_file():
+                continue
+            report(
+                "running",
+                "installing",
+                f"Installing the {adapter['import_package']} code into the environment",
+            )
+            for source_name, destination in contract:
+                origin = unpacked / source_name
+                target = site / destination
+                try:
+                    if origin.is_dir():
+                        shutil.copytree(origin, target, dirs_exist_ok=True)
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(origin, target)
+                except OSError as error:
+                    raise RuntimeSetupError(
+                        "adapter_install_failed",
+                        f"{code}: the pinned {adapter['import_package']} code could not be copied into "
+                        f"{site}: {error}; press Repair to rebuild the environment",
+                        artifact=code,
+                    ) from error
+            (site / f".sculptr-adapter-{code}").touch()
+            self._log_event(
+                "adapter_code_installed",
+                adapter=code,
+                environment=str(env_dir),
+                package=str(adapter["import_package"]),
+                revision=str(adapter["revision"]),
+                note="installed from the verified unpacked archive into this environment",
+            )
 
     def _health(self, report, holder, profiles, environments) -> dict:
         """Run the child-process health checks that decide whether to claim ready."""

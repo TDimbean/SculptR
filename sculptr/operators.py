@@ -8,7 +8,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from .bridge import get_client
 from .bridge import initialize as initialize_engine
 from .bridge import settings_from_context
-from .catalog import get_model
+from .catalog import geometry_model_id, get_model
 from .properties import get_models_directory, get_preferences
 from .runtime_manifest import PROFILES as RUNNER_PROFILES
 from .ui import arm_discard, clear_discard, discard_armed, set_engine_notice
@@ -677,6 +677,16 @@ class SCULPTR_OT_generate(bpy.types.Operator):
                 {
                     "models_directory": str(get_models_directory(context)),
                     "output_directory": str(_output_directory(context)),
+                    # The catalog identity this job generates with, named here
+                    # rather than left for the worker to infer from whatever
+                    # pin pair is on disk: the views decide which route the user
+                    # took (extra views are the multiview Hunyuan3D 2.0 pair, a
+                    # single main image is the Hunyuan3D 2.1 pair), and the
+                    # worker refuses any identity that has no pinned geometry
+                    # implementation, so the two sides cannot drift apart.
+                    "model_id": geometry_model_id(
+                        any(inputs.get(name) for name in ("left", "right", "back"))
+                    ),
                     "inputs": inputs,
                     "settings": _settings_payload(settings),
                 },

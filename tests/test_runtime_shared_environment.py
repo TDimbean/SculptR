@@ -73,7 +73,7 @@ class StackIdentity(unittest.TestCase):
             "python": PROFILES["hunyuan"]["python"],
             "cuda": PROFILES["hunyuan"]["cuda"],
             "torch": PROFILES["hunyuan"]["torch"],
-            "adapter": PROFILES["hunyuan"]["adapter"],
+            "adapters": PROFILES["hunyuan"]["adapters"],
             "license_rule": PROFILES["hunyuan"]["license_rule"],
             "pypi_pins": PROFILES["hunyuan"]["pypi_pins"],
             "optional_pypi_pins": PROFILES["hunyuan"]["optional_pypi_pins"],

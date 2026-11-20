@@ -8,7 +8,7 @@ from typing import Any, Mapping
 import bpy
 
 from .bridge import get_client
-from .catalog import HUNYUAN_LICENSE_URL, HUNYUAN_V2_LICENSE_URL, MODELS
+from .catalog import HUNYUAN_LICENSE_URL, HUNYUAN_V2_LICENSE_URL, MODELS, geometry_model_id
 from .properties import get_models_directory, get_preferences
 from .runtime import estimate as runner_estimate, status as runner_view
 from .runtime_manifest import ARTIFACTS as RUNNER_ARTIFACTS, platform_key as runner_platform_key
@@ -645,9 +645,13 @@ class SCULPTR_PT_settings(_SculptRChildPanel, bpy.types.Panel):
         current_job = find_job(_SNAPSHOT, settings.generation_job_id)
         running = normalize_status(current_job.get("status")) in ACTIVE_STATUSES
         multiview = any((settings.left_image, settings.right_image, settings.back_image))
-        shape_ready = _model_installed(
-            _model_id_containing("Hunyuan More Views" if multiview else "Hunyuan")
-        )
+        # The catalog identity this way of working generates with -- the same
+        # one the generate command carries and the worker selects its pinned
+        # geometry implementation by. Reading it from the catalog replaces the
+        # older match on the model's display name, which could agree with a
+        # card of another name while naming no identity at all.
+        geometry_id = geometry_model_id(multiview)
+        shape_ready = _model_installed(geometry_id)
         texture_ready = not settings.use_texture or _model_installed(
             _model_id_containing("Enhance Texture")
         )
@@ -655,9 +659,14 @@ class SCULPTR_PT_settings(_SculptRChildPanel, bpy.types.Panel):
         generate.enabled = valid_main and shape_ready and texture_ready and not running
         generate.scale_y = 1.4
         generate.operator("sculptr.generate", icon="OUTLINER_OB_MESH")
+        layout.label(text=f"Geometry model: {MODELS[geometry_id].name}", icon="INFO")
         if not valid_main:
             layout.label(text="Choose a valid main image to generate", icon="INFO")
-        elif not shape_ready or not texture_ready:
+        elif not shape_ready:
+            layout.label(
+                text=f"Install {MODELS[geometry_id].name} to generate this way", icon="INFO"
+            )
+        elif not texture_ready:
             layout.label(text="Install and check the required models", icon="INFO")
         _draw_job_card(layout, settings.generation_job_id, "Generation")
 

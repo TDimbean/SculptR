@@ -157,6 +157,45 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             ),
         ),
         _artifact(
+            artifact_id="hunyuan3d-2.1-source",
+            kind="source_archive",
+            url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tar.gz/82920d643c0dc2f7bfd7255f45f62d386edfe60c",
+            sha256=None,
+            size=None,
+            revision="82920d643c0dc2f7bfd7255f45f62d386edfe60c",
+            target="adapters/hunyuan3d-2.1",
+            profiles=("hunyuan",),
+            depends_on=("cpython-3.10-win",),
+            license="tencent-hunyuan-community",
+            source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2.1",
+            verified=False,
+            note=(
+                "The 2.1 geometry package (hy3dshape) pinned to a commit revision; a git "
+                "archive publishes no digest and no byte length, so the transfer is measured "
+                "from the length the release CDN announces and the unpacked tree is verified "
+                "against the member contract in ADAPTERS before any code is installed."
+            ),
+        ),
+        _artifact(
+            artifact_id="hunyuan3d-2-source",
+            kind="source_archive",
+            url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2/tar.gz/f8db63096c8282cb27354314d896feba5ba6ff8a",
+            sha256=None,
+            size=None,
+            revision="f8db63096c8282cb27354314d896feba5ba6ff8a",
+            target="adapters/hunyuan3d-2",
+            profiles=("hunyuan",),
+            depends_on=("cpython-3.10-win",),
+            license="tencent-hunyuan-community",
+            source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2",
+            verified=False,
+            note=(
+                "The 2.0 geometry package (hy3dgen.shapegen) pinned to a commit revision, for "
+                "the hunyuan_mv catalog identity; verified by revision and by the member "
+                "contract, the same way the 2.1 archive is."
+            ),
+        ),
+        _artifact(
             artifact_id="torch-2.5.1-cu124-win",
             kind="wheel",
             url=f"{_TORCH_FILES}/torch-2.5.1%2Bcu124-cp310-cp310-win_amd64.whl",
@@ -313,6 +352,34 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             verified=False,
         ),
         _artifact(
+            artifact_id="hunyuan3d-2.1-source",
+            kind="source_archive",
+            url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tar.gz/82920d643c0dc2f7bfd7255f45f62d386edfe60c",
+            sha256=None,
+            size=None,
+            revision="82920d643c0dc2f7bfd7255f45f62d386edfe60c",
+            target="adapters/hunyuan3d-2.1",
+            profiles=("hunyuan",),
+            depends_on=("cpython-3.10-linux",),
+            license="tencent-hunyuan-community",
+            source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2.1",
+            verified=False,
+        ),
+        _artifact(
+            artifact_id="hunyuan3d-2-source",
+            kind="source_archive",
+            url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2/tar.gz/f8db63096c8282cb27354314d896feba5ba6ff8a",
+            sha256=None,
+            size=None,
+            revision="f8db63096c8282cb27354314d896feba5ba6ff8a",
+            target="adapters/hunyuan3d-2",
+            profiles=("hunyuan",),
+            depends_on=("cpython-3.10-linux",),
+            license="tencent-hunyuan-community",
+            source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2",
+            verified=False,
+        ),
+        _artifact(
             artifact_id="torch-2.5.1-cu124-linux",
             kind="wheel",
             url=f"{_TORCH_FILES}/torch-2.5.1%2Bcu124-cp310-cp310-linux_x86_64.whl",
@@ -430,7 +497,17 @@ PROFILES: dict[str, dict[str, Any]] = {
         "python": "cpython-3.10",
         "torch": "2.5.1+cu124",
         "cuda": "cu124",
-        "adapter": "hunyuan3d-2.1",
+        # Both geometry packages are provisioned, and one installation box still
+        # holds them: the catalog carries one geometry model per Hunyuan
+        # generation -- ``hunyuan`` pins the v2-1 weights, which only the 2.1
+        # ``hy3dshape`` package can read, and ``hunyuan_mv`` pins the v2-mv
+        # weights, which only the 2.0 ``hy3dgen.shapegen`` package can read --
+        # and the generate command names the catalog identity that decides
+        # which one runs. Neither code tree substitutes for the other: the two
+        # generations resolve their weight files differently (safetensors
+        # against ckpt), so both trees are carried inside the same pinned
+        # environment rather than splitting the workers over two stacks.
+        "adapters": ("hunyuan3d-2.1", "hunyuan3d-2"),
         "license_rule": "tencent-hunyuan-community",
         # What the geometry worker needs is taken from upstream's import graph,
         # verified on 2026-11-20, not from a requirements file: ``import
@@ -442,6 +519,18 @@ PROFILES: dict[str, dict[str, Any]] = {
         # diffusers' safetensors reader, so safetensors is pinned rather than
         # left to pip's transitive resolution. Versions follow upstream 2.1's
         # requirements.txt, the pins cut against this same torch 2.5.1+cu124.
+        # transformers is the one pin the two generations disagree about, and
+        # the disagreement is real at BOTH pinned revisions, not just on a
+        # moving main branch: 2.0's setup.py at f8db6309 declares
+        # ``transformers>=4.48.0`` while 2.1's requirements.txt at 82920d6 ships
+        # the tested pin ``transformers==4.46.0``. A declared floor and an exact
+        # tested pin are different kinds of constraint, so the stack takes the
+        # floor -- it is the only requirement either revision states -- and the
+        # health pass proves the 2.1 import path against it rather than trusting
+        # that 2.1 was ever run there. 2.0's requirements.txt states no version
+        # at all for transformers and declares no Pillow line even though
+        # pipelines.py does ``from PIL import Image``, which is why Pillow stays
+        # pinned from the verified import graph instead of from that file.
         # einops, opencv-python, omegaconf and pygltflib are named by the
         # upstream requirements list but not by the verified eager import path
         # (they serve the demo/preprocess and glb-reading routes), so they are
@@ -456,7 +545,7 @@ PROFILES: dict[str, dict[str, Any]] = {
             "safetensors==0.4.4",
             "pyyaml==6.0.2",
             "tqdm==4.66.5",
-            "transformers==4.46.0",
+            "transformers==4.48.0",
             "pymeshlab==2022.2.post3",
         ),
         "optional_pypi_pins": (
@@ -478,7 +567,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "python": "cpython-3.10",
         "torch": "2.4.0+cu124",
         "cuda": "cu124",
-        "adapter": "hi3dgen",
+        "adapters": ("hi3dgen",),
         "license_rule": "mit",
         "pypi_pins": ("numpy==1.26.4", "pillow==11.0.0", "trimesh==4.5.3"),
         "optional_pypi_pins": ("nvidia-ml-py==12.560.0",),
@@ -490,18 +579,70 @@ PROFILES: dict[str, dict[str, Any]] = {
 
 # Adapter code availability. Weights are never part of provisioning: they stay
 # under the existing per-model checkpoint controls.
+#
+# Each entry carries the contract the installer uses to turn the unpacked
+# archive into importable code inside the pinned environment, stated against
+# the pinned revision rather than a moving main branch:
+#
+# * ``import_package`` is what the geometry backend imports;
+# * ``install`` pairs a source inside the unpacked tree with the destination
+#   under the environment's own ``site-packages``, so the pinned code resolves
+#   through the environment and no ``sys.path`` insert is needed;
+# * ``members`` names what must exist in that tree at that revision (the
+#   eager-import contract upstream's own ``__init__.py`` states). A tree that
+#   misses one is refused by name: provisioning would otherwise hand a worker
+#   a package that cannot import and call the failure an inference mystery.
+#
+# Only geometry code is copied. For 2.0 that means ``hy3dgen/shapegen`` plus the
+# parent package's own ``__init__.py``, and deliberately NOT ``hy3dgen/texgen``,
+# ``hy3dgen/rembg.py`` or ``hy3dgen/text2image.py`` -- texture generation and the
+# onnxruntime background-removal route are not this worker's dependencies, and
+# upstream's empty ``hy3dgen/__init__.py`` at the pinned revision proves they
+# never load implicitly. For 2.1 the inner ``hy3dshape/hy3dshape`` directory is
+# the whole geometry package; the paint/pipeline code lives apart from it in
+# ``hy3dpaint``, which is not provisioned.
 ADAPTERS: dict[str, dict[str, Any]] = {
     "hunyuan3d-2": {
         "repository": "Tencent-Hunyuan/Hunyuan3D-2",
         "revision": "f8db63096c8282cb27354314d896feba5ba6ff8a",
         "license_rule": "tencent-hunyuan-community",
         "source_archive": "https://github.com/Tencent-Hunyuan/Hunyuan3D-2/archive/f8db63096c8282cb27354314d896feba5ba6ff8a.tar.gz",
+        "import_package": "hy3dgen.shapegen",
+        "install": (
+            ("hy3dgen/__init__.py", "hy3dgen/__init__.py"),
+            ("hy3dgen/shapegen", "hy3dgen/shapegen"),
+        ),
+        "members": (
+            "hy3dgen/__init__.py",
+            "hy3dgen/shapegen/__init__.py",
+            "hy3dgen/shapegen/pipelines.py",
+            "hy3dgen/shapegen/postprocessors.py",
+            "hy3dgen/shapegen/preprocessors.py",
+            "hy3dgen/shapegen/utils.py",
+            "hy3dgen/shapegen/models",
+        ),
     },
     "hunyuan3d-2.1": {
         "repository": "Tencent-Hunyuan/Hunyuan3D-2.1",
         "revision": "82920d643c0dc2f7bfd7255f45f62d386edfe60c",
         "license_rule": "tencent-hunyuan-community",
         "source_archive": "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/archive/82920d643c0dc2f7bfd7255f45f62d386edfe60c.tar.gz",
+        "import_package": "hy3dshape.pipelines",
+        # 2.1's package is the INNER directory: the repository holds it as
+        # ``hy3dshape/hy3dshape``, and the directory above it has no __init__.py
+        # at this revision, so the outer name is a namespace directory, not an
+        # importable package. Copying the inner one under the plain name is what
+        # makes ``import hy3dshape.pipelines`` resolve without upstream's
+        # sys.path insert.
+        "install": (("hy3dshape/hy3dshape", "hy3dshape"),),
+        "members": (
+            "hy3dshape/hy3dshape/__init__.py",
+            "hy3dshape/hy3dshape/pipelines.py",
+            "hy3dshape/hy3dshape/postprocessors.py",
+            "hy3dshape/hy3dshape/preprocessors.py",
+            "hy3dshape/hy3dshape/models",
+            "hy3dshape/hy3dshape/utils",
+        ),
     },
     "hi3dgen": {
         "repository": "bytedance/Hi3DGen",
