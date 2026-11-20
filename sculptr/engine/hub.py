@@ -483,8 +483,25 @@ class HubClient:
         payload = partial_path(directory, model_id, remote.local_path)
         staged = staged_path(directory, model_id, remote.local_path)
         if staged.is_file() and not staged.is_symlink() and staged.stat().st_size == remote.size:
-            self.log_event("stage_reuse", path=remote.local_path, offset=remote.size)
-            return
+            # Size alone does not prove a complete staged copy belongs to THIS
+            # pinned artifact: a transfer that was interrupted after it finished
+            # one file leaves staged bytes behind, and a later transfer whose
+            # manifest changed (a re-pinned revision, a new profile set) can name
+            # the same path with the same size and mean different bytes. Identity
+            # has to be established by the digest the pin carries -- the same
+            # rule `_final_matches` uses for a final file. Where no digest is
+            # pinned (a git source archive publishes none), nothing here may be
+            # credited and the file is transferred again.
+            if self._digest_matches(staged, remote):
+                self.log_event("stage_reuse", path=remote.local_path, offset=remote.size)
+                return
+            self.log_event(
+                "staged_identity_unproven",
+                path=remote.local_path,
+                size=remote.size,
+                severity="warning",
+                note="complete staged copy cannot be tied to the pinned digest; re-transferred",
+            )
         offset = self._prepare_payload(remote, payload, durable_offset)
         if offset and not resume_supported:
             # This server answered 200 to a range request before, so it cannot
