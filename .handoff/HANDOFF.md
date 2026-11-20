@@ -18,10 +18,25 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 15:12 -- session 2026-11-20-b6nq (T-047 runner recovery: the
-  daemon resume sweep now routes `RUNNER_MODEL_ID` to provisioning (`runtime_install`, the request
-  the Runner card's Resume sends, workers from the swept transfer's own manifest, pinned-set
-  fallback), a stalled resume opens the transfer's own durable backoff instead of a new attempt
+- **Last updated:** 2026-11-20 15:49 -- session 2026-11-20-b6nq (T-047a atomic-swap retries: `process.replace_atomic`
+  now retries only the Windows codes that mean something else holds the name `{5, 26, 112, 1168, 1169, 1314}` with
+  doubling wait capped at 0.25 s, bounded on BOTH a try count (12) and a wall (2.0 s), env knobs
+  `SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`; a refusal that names the file itself (WinError 17 read-only/ACL,
+  181/183, a typed path error, any unlisted code) raises on the FIRST refusal -- nothing permanent is swallowed;
+  still exactly one `os.replace`, no copy fallback, the destination is never removed so the record on disk survives;
+  new `ReplaceRefused(OSError)` carries `cause`/`tries`/`waited_seconds`/`permanent` and embeds the original
+  `[WinError N]` text; daemon maps permanent -> `disk_write`, transient-exhausted -> new `record_locked` UI row,
+  phase `storage`; `EngineLock._record_holder` asks `tries=2, budget=0.05`; +9 behavioural cases in
+  `tests/test_process.py` -- 22 green in that module, 63 green across the UI/journal/recovery guards;
+  `compileall` exit 0; suite `Ran 183 tests in 21.833s`, `FAILED (failures=1, errors=5)` = the same six pre-existing
+  hunyuan reds, zero newly introduced; graphify rebuilt 1388 nodes / 3815 edges / 67 communities; committed `7a59da8`
+  (4 files) plus this handoff; the unstaged hunyuan increment left untouched as required.
+  Next exact step: T-047b -- physically remove the deprecated territory/country/region/declaration keys from the
+  on-disk journals (`DEPRECATED_AUTHORITY_KEYS` at `transfers.py:64`), load-time `_authority()` pruning alone is not
+  enough, unrelated state and downloaded artifacts must survive)
+- **Earlier status 15:12 (b6nq):** T-047 runner recovery -- the daemon resume sweep now routes `RUNNER_MODEL_ID` to
+  provisioning (`runtime_install`, the request the Runner card's Resume sends, workers from the swept transfer's own
+  manifest, pinned-set fallback), a stalled resume opens the transfer's own durable backoff instead of a new attempt
   every sweep, `begin()` preserves that stall run, one UI row for `resume_stalled`;
   `tests/test_engine_runner_resume.py` 11 behavioural cases green; suite
   `Ran 174 tests in 22.702s` and re-verified `Ran 174 tests in 22.960s`,
@@ -37,6 +52,39 @@
   21.9 s; `compileall` exit 0; graphify updated; committed with this handoff
 - **Earlier status 11:20 (t4r2):** T-044 done: compatible stacks share ONE environment, committed
   `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0; `graphify update .` rebuilt 1252 nodes
+- **T-047a atomic-swap retries (b6nq, 15:26-15:49):** the journal layer got its own bound. `process.replace_atomic`
+  before: `except PermissionError` retried ALL of them 10 times with linear `0.02 * (n+1)` sleep (1.1 s burned) and
+  a non-permission `OSError` escaped unclassified -- a read-only attribute or ACL denial therefore looked like an
+  unbounded stall, and no caller could separate "a reader held it, and waiting might work" from "this file refuses
+  writes, and no button fixes that". After: `_replace_retryable` reads `winerror` and retries only
+  `{5, 26, 112, 1168, 1169, 1314}` -- the codes that mean another handle holds the name, the volume is momentarily
+  unavailable, or the file is "in use" (WinError 5 is in that set because this repo's own archive evidence is
+  `[WinError 5] Access is denied` on a journal rename while a reader held the destination; Python opens without
+  `FILE_SHARE_DELETE`, which is what makes a read-only open block a rename at all) -- waits double to a 0.25 s cap
+  and stop at 12 tries OR a 2.0 s wall, whichever comes first, all four knobs env-overridable
+  (`SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`, read at call time so a test or an operator can retune without
+  a rebuild). A refusal that names the file itself (17, 181/183, a typed path error such as `NotADirectoryError`, any
+  unlisted code) breaks on the first attempt: `tries == 1`, zero sleeps, `permanent is True`. The raise is
+  `ReplaceRefused(OSError)` -- an `OSError`, so every existing `except OSError` in `transfers._write`,
+  `protocol.atomic_write_json` and `EngineLock._record_holder` still works -- carrying `cause`, `tries`,
+  `waited_seconds`, `permanent`, `winerror`, `__cause__` set, and a message that embeds the untouched
+  `[WinError N] ...` text so `ui_helpers.failure_cause` still draws the errno on the card. Atomicity and existing
+  data: still exactly one `os.replace` (never a copy fallback), the destination is never removed on failure, and the
+  caller's `finally: temporary_path.unlink()` stays the only deletion. Reporting: `daemon._failure_code` maps
+  permanent -> `disk_write` (row already said "The models folder could not be written. Check it is writable and press
+  Resume."), transient-exhausted -> new code `record_locked` with the row "A reader held the record while it was
+  replaced. Bytes kept. Press Retry."; `_failure_phase` -> `storage` for both. `CheckpointError(TransferPaused)` in
+  `hub._commit` already unwinds a journal-write failure like a pause with committed bytes kept, so nothing new was
+  needed on the download side. `EngineLock._record_holder` (the informational pid sidecar, deliberately swallowed) now
+  asks `tries=2, budget=0.05` so a hostile filesystem cannot cost the lock path the full swap budget. Nine behavioural
+  cases in `tests/test_process.py` drive a stubbed `os.replace` (real Windows handle locks cannot be produced in a
+  sandbox): transient lock resolves after exactly the planned doubling waits, an always-refusing swap stops at the
+  bound with the PREVIOUS record still on disk, stuck codes cost zero waits, `NotADirectoryError` is never retried,
+  only the listed codes are retried, the journal record still parses after a refused swap and recovery stays
+  idempotent, the pid write stays bounded, and one test really sleeps to prove the wait is not a rename hammering.
+  Verified: `compileall` exit 0, `tests/test_process.py` 22 green, the UI/journal/recovery guards 63 green, full suite
+  `Ran 183 tests in 21.833s` `FAILED (failures=1, errors=5)` = the same six pre-existing hunyuan reds, zero new.
+  Committed `7a59da8`.
 - **T-047 runner recovery (b6nq, 14:41-15:12):** the live loop is closed at the wire. `engine/daemon.py::_resume_transfers`
   had re-enqueued the runner provisioning transfer as `download_model`; `catalog.get_model("runner")`
   raises `Unknown model: runner`, `_failure_code` answered `engine_error`/`error`, and the sweep

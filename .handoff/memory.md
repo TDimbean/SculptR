@@ -573,3 +573,66 @@
 - Live state left intact: `t-bcf089e07f609ef60296b88a80ca8f9` still holds 2 596 950 983 of
   5 263 473 541 bytes on disk and its per-file offsets; nothing this turn rewrote a live journal.
   The live re-install is still unrun (sandbox DNS blocked) and is objective T-047e.
+
+## 2026-11-20 (session 2026-11-20-b6nq, T-047a atomic-swap retries)
+
+- Decision: the retriable set of `os.replace` refusals is `{5, 26, 112, 1168, 1169, 1314}` and everything
+  else, including an unlisted Windows code, raises on the first refusal. WHY: those codes only mean
+  "something else holds the name right now" (an open handle without `FILE_SHARE_DELETE`, the volume
+  momentarily unavailable, the file "in use"), so another attempt is a different attempt; WinError 17 is
+  a read-only attribute or an ACL denial, 181/183 a stream or handle the name cannot carry, and a typed
+  path error is a name that cannot hold a swap -- waiting over any of those dresses a permanent failure
+  up as a stall no button can fix. Unlisted codes are treated as permanent rather than being retried
+  because an unrecognised code must not buy an open-ended wait; the repo's own live evidence
+  (`[WinError 5] Access is denied` on a journal rename while a reader held the destination) is inside the
+  retriable set, which is why 5 is there despite MSDN documenting 5 as an ACL/access refusal as well.
+- Decision: the retry loop is bounded on two axes -- a try count AND a wall clock -- with doubling wait
+  capped at `_REPLACE_MAX_WAIT`. WHY: a count alone lets a hostile filesystem cost every journal write
+  the full budget in real seconds, and a linear `0.02 * (n+1)` sleep (what the code had) spends its
+  whole budget at the smallest waits, which is where a transient conflict would have been resolved
+  instead. Constants read at call time (`_REPLACE_TRIES`, `_REPLACE_BASE_WAIT`, `_REPLACE_MAX_WAIT`,
+  `_REPLACE_BUDGET`) so a test or an operator can retune without touching the code.
+- Decision: the failure is a typed `ReplaceRefused(OSError)` carrying `cause`, `tries`, `waited_seconds`,
+  `permanent`, `winerror`. WHY: the callers only ever caught `OSError` (transfers `_write`,
+  `protocol.atomic_write_json`, `EngineLock._record_holder`), so an OSError subclass keeps every one of
+  them working, while the `permanent` flag is the one thing a human has to decide -- "wait and Retry"
+  versus "this folder is not writable". The message embeds the untouched `[WinError N] ...` text so
+  `ui_helpers.failure_cause` can still draw the errno, and `raise ... from cause` keeps the chain.
+- Decision: atomicity was NOT changed -- one `os.replace`, no copy fallback, destination never removed.
+  WHY: a copy fallback would let a half-written record become the journal, and the whole point of the
+  bound is that a failed swap leaves the previous record where it was; the caller's
+  `finally: temporary_path.unlink()` stays the only deletion in the path.
+- Decision: the engine maps the swap by permanence -- permanent -> `disk_write` (row already read
+  "The models folder could not be written. Check it is writable and press Resume."), transient-exhausted
+  -> `record_locked` ("A reader held the record while it was replaced. Bytes kept. Press Retry."), phase
+  `storage` for both. WHY: a single `io_error`/`engine_error` code tells the user the download stopped
+  without saying which action could work, and the two cases need different actions.
+- Decision: `EngineLock._record_holder` asks for `tries=2, budget=0.05` instead of the module defaults.
+  WHY: that write is informational (the byte lock is the authority) and its `except OSError: pass` is
+  deliberately swallowing, so a 2 s wall there would stall the lock-acquisition path of every engine
+  start for a file nothing depends on.
+- Decision: `hub.py:1010`'s promotion rename stays a raw `os.replace`. WHY: it is not a journal record,
+  its failure is already a `DiskError` that maps to `disk_write`, and routing it through the swap guard
+  would give `sculptr/engine/hub.py` a new dependency on the process layer while the objective is the
+  journal's record-keeping; noted as a candidate, not a decision.
+- Gotcha: real Windows handle conflicts cannot be produced in this sandbox (no second long-lived
+  handle on demand, and DNS-blocked network noise is irrelevant), so the behavioural tests stub
+  `os.replace` with `unittest.mock.patch` on `sculptr.process.os.replace` and set `winerror` on the
+  raised `PermissionError` to mimic what CPython produces. Patching the shared `os` module attribute is
+  restored by the patch context; single-threaded tests only.
+- Gotcha: patching `sculptr.process.time.sleep` with `waits.append` makes the deadline check never trip
+  (no monotonic time is consumed), so the loop runs out of tries instead of out of wall -- fine for
+  asserting the try bound and the planned-wait sum, but one separate test must NOT patch sleep to prove
+  the wait is real. That is the only test in the module that really sleeps (~7 ms with retuned knobs).
+- Gotcha: `git status --porcelain` output can lose the leading space that separates staged from
+  unstaged when the terminal reflows it; confirm with `git diff --stat --cached` before assuming a
+  file is staged -- this turn's hunyuan increment must stay unstaged and `--cached` proved it was.
+- Pointers: `process.py` `_REPLACE_TRIES`/`_REPLACE_BASE_WAIT`/`_REPLACE_MAX_WAIT`/`_REPLACE_BUDGET`,
+  `_RETRYABLE_WINERRORS`, `ReplaceRefused`, `_replace_retryable`, `replace_atomic(tries=, budget=)`;
+  `daemon._failure_code`/`_failure_phase` branches added before the generic `OSError` arm;
+  `ui_helpers.FAILURE_MESSAGES["record_locked"]`; 9 new cases in `tests/test_process.py` (`SwapTests`)
+  with the `_refusal(code, times, real)` stub factory. Suite went 174 -> 183 tests, same six hunyuan reds.
+- Untouched invariants: license authorisation keys, `LicenseAuthorizationError`, the `http_451` row,
+  no geographic gating; the live models root and its journals were not written by anything this turn
+  (all new tests run under `tempfile.TemporaryDirectory`).
+

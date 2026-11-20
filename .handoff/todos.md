@@ -2,12 +2,6 @@
 
 ## Active
 
-- [ ] T-047a WinError 5 on journal rename -- `process.replace_atomic` needs bounded backoff retries
-      (preserve atomicity; report a persistent failure instead of losing the record). Live evidence:
-      2026-11-15 archive `63bb0458bb754ae6a13296e46252b700.json`,
-      `Download failed ... after 6 attempts: [WinError 5] Access is denied:
-      '...states\.63bb...json.y8ah8op6' -> '...states\63bb...json'`.
-      - 15:12 queued from T-047: runner reliability outranks inference-backend work, so this is next.
 - [ ] T-047b ATOMIC journal migration -- physically REMOVE the deprecated territory/country/region/
       declaration keys from on-disk journals; load-time pruning via `_authority()` is not enough.
       Unrelated state and downloaded artifacts must survive; no geographic inference.
@@ -36,6 +30,30 @@
 
 ## Done
 
+- [x] T-047a Bounded atomic-swap retries -- closed 15:49 (session 2026-11-20-b6nq). `process.replace_atomic`
+      retried EVERY PermissionError for 10 tries of linear sleep (1.1 s burned) and let any unknown OSError
+      through unclassified, so a read-only attribute or an ACL denial looked like an endless stall and no
+      caller could tell an exhausted transient lock from a permanent denial. Fix keeps ONE `os.replace`
+      (no copy fallback, destination never removed) and classifies by `winerror`: retriable = the codes that
+      only mean something else holds the name or the volume is momentarily unavailable, `{5, 26, 112, 1168,
+      1169, 1314}` (this repo's own live evidence is WinError 5 on a journal rename while a reader held the
+      destination, because Python opens without `FILE_SHARE_DELETE`); everything else -- WinError 17 (read-only
+      attribute / ACL), 181/183, a typed path error, any unlisted code -- raises on the FIRST refusal. The wait
+      doubles to `_REPLACE_MAX_WAIT` (0.25 s) and is bounded on BOTH axes: `_REPLACE_TRIES` (12) and a wall
+      `_REPLACE_BUDGET` (2.0 s), env-overridable via `SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`. The
+      raise is `ReplaceRefused(OSError)` carrying `cause`/`tries`/`waited_seconds`/`permanent`/`winerror` and a
+      message that embeds the original `[WinError N] ...` text, so the errno still reaches the failure card.
+      daemon `_failure_code`: permanent -> `disk_write` (existing row), transient-exhausted -> new `record_locked`
+      row ("A reader held the record while it was replaced. Bytes kept. Press Retry."); `_failure_phase` ->
+      `storage`. `EngineLock._record_holder` (informational pid sidecar) asks `tries=2, budget=0.05` so a hostile
+      filesystem cannot stall the lock path. Tests: `tests/test_process.py` +9 behavioural cases (transient lock
+      resolves after exactly the planned doubling waits; an always-refusing swap stops at the bound and the
+      PREVIOUS record on disk survives intact; stuck codes cost zero waits; `NotADirectoryError` never retried;
+      only the listed codes retried; journal record still parses after a refused swap and recovery stays idempotent;
+      pid write bounded; a real wait actually happens). Targeted 22 green in test_process, 63 green across the
+      UI/journal/recovery guards; full suite 183 tests in 21.833 s, FAILED (failures=1, errors=5) = the six
+      pre-existing hunyuan reds only, zero new. Committed `7a59da8` (4 files; the unstaged hunyuan increment left
+      untouched as required). Next exact step: T-047b physical journal migration.
 - [x] T-047 Runner recovery -- closed 15:12 (session 2026-11-20-b6nq). The daemon's transfer-resume
       sweep no longer re-enqueues the runner provisioning transfer as `download_model`
       (`catalog.get_model("runner")` -> `Unknown model: runner` -> `engine_error`, twelve archives
