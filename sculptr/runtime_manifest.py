@@ -555,7 +555,14 @@ PROFILES: dict[str, dict[str, Any]] = {
             "omegaconf==2.3.0",
             "pygltflib==1.16.3",
         ),
-        "health_checks": ("python", "torch", "cuda", "trimesh", "hub"),
+        # "dependencies" is verified against THIS profile's own declared pins, not
+        # against a fixed module list: the old fixed list demanded numpy/PIL/
+        # trimesh/huggingface_hub for every profile, so it asked for a hub this
+        # stack never promised and never proved the ten pins below landed at all.
+        # The adapter importability of both geometry packages is checked
+        # separately, from the ADAPTERS contract, because the pins alone do not
+        # prove the pinned code imports -- see T-047g in .handoff/todos.md.
+        "health_checks": ("python", "torch", "cuda", "dependencies"),
         "models": ("hunyuan", "hunyuan_mv"),
         "memory_note": (
             "Geometry stage measured by upstream near 10 GB VRAM; the paint/PBR stage "
@@ -571,7 +578,14 @@ PROFILES: dict[str, dict[str, Any]] = {
         "license_rule": "mit",
         "pypi_pins": ("numpy==1.26.4", "pillow==11.0.0", "trimesh==4.5.3"),
         "optional_pypi_pins": ("nvidia-ml-py==12.560.0",),
-        "health_checks": ("python", "torch", "cuda", "spconv", "xformers", "trimesh", "hub"),
+        # The old list carried a "hub" check, and this profile pins no
+        # huggingface_hub at all: that check was a claim about a dependency nobody
+        # here promised, and it kept failing for a reason no repair can answer.
+        # "dependencies" verifies the three pins this profile does declare; the
+        # hi3dgen archive stays unpack-only, so no importability is claimed for it
+        # (it has no verified install contract in ADAPTERS) -- the capability layer
+        # in engine/inference_runner.py is what refuses the enhance action.
+        "health_checks": ("python", "torch", "cuda", "spconv", "xformers", "dependencies"),
         "models": (),
         "memory_note": "Upstream targets a single dense inference pass; low-memory modes are used only where upstream provides them.",
     },

@@ -10,11 +10,22 @@ from pathlib import Path
 from typing import Callable
 
 
+# Only actions this build implements, and only the module that implements them.
+# Two entries used to sit here that had no implementation behind them:
+# ``repaint_texture`` resolved to the geometry module, which reads images and
+# writes a mesh -- no texture, paint or background-removal code exists here, so
+# the old mapping advertised a capability that could only ever produce a mesh --
+# and ``enhance_detail`` named a module that is not in this build at all, so it
+# failed as an import mystery. An action with no entry is refused below, by name,
+# with the actions that DO exist; a module's own ``CAPABILITIES`` is the second
+# guard, so no mapping can claim a module can serve an action it never wrote.
 BACKEND_MODULES = {
     "generate": "sculptr_hunyuan_backend",
-    "repaint_texture": "sculptr_hunyuan_backend",
-    "enhance_detail": "sculptr_hi3d_backend",
 }
+
+
+class BackendCapabilityUnsupported(RuntimeError):
+    """The requested action has no implementing backend in this build."""
 
 
 def _atomic_write(path: Path, value: object) -> None:
@@ -106,9 +117,31 @@ def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
     try:
         request = json.loads(request_path.read_text(encoding="utf-8"))
         action = request["action"]
-        module_name = BACKEND_MODULES[action]
+        module_name = BACKEND_MODULES.get(action)
+        if module_name is None:
+            # Refused by name, naming what this build does implement: an action
+            # with no backend must not fall through to a KeyError that reads as
+            # a crash, and it must not be routed to a module that merely happens
+            # to share the profile.
+            raise BackendCapabilityUnsupported(
+                f"this build implements {', '.join(sorted(BACKEND_MODULES))}; "
+                f"{action} has no implementing backend"
+            )
         self_check = _environment_check(env)
         module = importlib.import_module(module_name)
+        capabilities = getattr(module, "CAPABILITIES", None)
+        if capabilities is None:
+            # A backend that declares no capabilities is not allowed to answer
+            # for an action: the claim comes from the code that implements it.
+            raise BackendCapabilityUnsupported(
+                f"{module_name} declares no capabilities, so it cannot be "
+                f"claimed to implement {action}"
+            )
+        if action not in capabilities:
+            raise BackendCapabilityUnsupported(
+                f"{module_name} declares {', '.join(sorted(capabilities)) or 'none'}; "
+                f"{action} is not one of them"
+            )
         run_action = getattr(module, "run_action")
         if not callable(run_action):
             raise TypeError(f"{module_name}.run_action is not callable")
@@ -123,6 +156,19 @@ def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
             0,
             f"Worker refused: {error}",
             error_code="worker_environment_refused",
+        )
+        return 2
+    except BackendCapabilityUnsupported as error:
+        # Refused before any model is loaded: the capability does not exist in
+        # this build, so no repair can make it one, and the message says what IS
+        # implemented instead of leaving an import mystery.
+        _write_state(
+            state_path,
+            "failed",
+            "capability",
+            0,
+            f"Capability refused: {error}",
+            error_code="backend_capability_refused",
         )
         return 2
     except (OSError, ValueError, KeyError, AttributeError, TypeError, ImportError) as error:

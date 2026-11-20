@@ -430,17 +430,110 @@ if torch.cuda.is_available():
 print(json.dumps(result))
 """
 
-_SUPPORT_CODE = """
+# What the support probe used to ask is a fixed four-module list, and that list
+# was wrong in both directions: it demanded ``huggingface_hub`` from a stack that
+# never pinned one (a claim about a dependency nobody promised), and it never
+# looked at the pins the profile actually declares, so a profile could be called
+# ready with a pinned wheel that never landed. The question this profile can
+# answer honestly is the one its own manifest states: is every distribution this
+# profile pins present in THIS environment, at the pinned version?
+# ``importlib.metadata`` reads the wheel metadata the installer itself wrote, so
+# no import name is guessed -- PyYAML installs as ``yaml``, opencv-python as
+# ``cv2``, and a guessed name would fail on a stack that is perfectly healthy.
+_DEPENDENCY_CODE = """
+import json
+from importlib import metadata
+
+pins = __PINS__
+optional = __OPTIONAL__
+
+present = {}
+for name in [entry[0] for entry in pins] + [entry[0] for entry in optional]:
+    try:
+        present[name] = metadata.distribution(name).version
+    except metadata.PackageNotFound:
+        present[name] = None
+print(json.dumps({"pins": pins, "optional": optional, "present": present}))
+"""
+
+# An adapter is code, not a distribution: nothing in the pins proves that the
+# pinned repository can be imported inside the environment. That import is also
+# the only real proof of the dependency floor the two generations disagree about
+# (2.0 declares transformers>=4.48.0 while 2.1 was only ever tested at 4.46.0):
+# importing ``hy3dshape.pipelines`` runs the package's own __init__ graph, so an
+# incompatibility shows up here instead of as an inference mystery. The child,
+# not this process, does the import -- importing the stack inside Blender would
+# be a different ABI and was observed to crash the app.
+_ADAPTER_CODE = """
+import importlib
 import json
 
-result = {
-    "numpy": __import__("numpy", fromlist=["x"]).__version__,
-    "pillow": __import__("PIL", fromlist=["x"]).__version__,
-    "trimesh": __import__("trimesh", fromlist=["x"]).__version__,
-    "huggingface_hub": __import__("huggingface_hub", fromlist=["x"]).__version__,
-}
-print(json.dumps(result))
+package = __PACKAGE__
+
+try:
+    module = importlib.import_module(package)
+except (ImportError, ModuleNotFoundError) as error:
+    print(json.dumps({"package": package, "import_error": f"{type(error).__name__}: {error}"}))
+else:
+    print(json.dumps({"package": package, "file": str(getattr(module, "__file__", ""))}))
 """
+
+
+def _pinned_distributions(profile: str, key: str) -> tuple[tuple[str, str], ...]:
+    """The distributions one profile declares, as (name, pinned version).
+
+    A pin without an exact version cannot be verified by presence alone, so it
+    is refused rather than approximated: the health pass reports what the
+    manifest promised, and an unversioned promise has nothing to compare to.
+    """
+    declared: list[tuple[str, str]] = []
+    for entry in PROFILES[profile].get(key, ()):
+        name, separator, version = str(entry).partition("==")
+        if not separator:
+            raise ValueError(
+                f"profile {profile} declares {name} without a pinned version; "
+                "the health pass can only verify a pin that names one"
+            )
+        declared.append((name, version))
+    return tuple(declared)
+
+
+def _dependency_probe_code(profile: str) -> str:
+    """The support probe, generated for ONE profile from its own declared pins."""
+    return _DEPENDENCY_CODE.replace(
+        "__PINS__", json.dumps(_pinned_distributions(profile, "pypi_pins"), sort_keys=True)
+    ).replace(
+        "__OPTIONAL__", json.dumps(_pinned_distributions(profile, "optional_pypi_pins"), sort_keys=True)
+    )
+
+
+def _adapter_probe_code(package: str) -> str:
+    return _ADAPTER_CODE.replace("__PACKAGE__", json.dumps(package))
+
+
+def _dependency_shortfall(payload: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Compare one dependency probe against what that probe was asked to verify.
+
+    Returns (deficits, notes): a deficit makes the check fail, a note only tells
+    the reader that an optional pin did not land -- provisioning already logs an
+    optional miss as ``optional_dependency_skipped``, so a worker that never
+    reaches that route stays usable.
+    """
+    present = payload.get("present") or {}
+    deficits: list[str] = []
+    for name, version in payload.get("pins") or ():
+        found = present.get(name)
+        if not found:
+            deficits.append(f"{name} pinned {version}, absent from this environment")
+        elif found != version:
+            deficits.append(f"{name} pinned {version}, this environment carries {found}")
+    notes = [
+        f"{name} pinned {version}, not installed"
+        for name, version in payload.get("optional") or ()
+        if not present.get(name)
+    ]
+    return tuple(deficits), tuple(notes)
+
 
 
 class RunnerInstaller:
@@ -1038,6 +1131,13 @@ class RunnerInstaller:
         results: dict[str, dict] = {}
         for profile in profiles:
             interpreter = Path(environments[profile]["python"])
+            # The persisted state is allowed to name an interpreter without a
+            # directory (an older record, or a half-written one), and this check
+            # re-runs against whatever is on disk. Reading the key strictly would
+            # turn that record into a crash inside the daemon rather than into an
+            # honest failure, which is the difference between a card that says
+            # "needs Repair" and an engine that dies at startup.
+            directory = str(environments[profile].get("directory") or "")
             checks: dict[str, dict] = {}
             failed: tuple[str, ...] = ()
             # A pinned wheel stack is only usable if the interpreter that runs
@@ -1048,11 +1148,15 @@ class RunnerInstaller:
             probe = self._probe(interpreter, _ISOLATION_CODE, "isolation")
             payload = probe.get("payload") or {}
             isolation = (
-                environment_isolation(Path(environments[profile]["directory"]), payload)
-                if payload
+                environment_isolation(Path(directory), payload)
+                if payload and directory
                 else {
                     "ok": False,
-                    "detail": redact(probe.get("detail") or "the isolation probe printed nothing"),
+                    "detail": redact(
+                        probe.get("detail")
+                        or ("the record names an interpreter but no environment directory"
+                            if payload else "the isolation probe printed nothing")
+                    ),
                 }
             )
             checks["environment"] = isolation
@@ -1086,15 +1190,44 @@ class RunnerInstaller:
                         name,
                         cross=torch_version(checks.get("torch")),
                     )
+                elif name == "dependencies":
+                    result = self._probe(
+                        interpreter,
+                        _dependency_probe_code(profile),
+                        "dependency",
+                    )
                 else:
-                    if "support" not in checks:
-                        checks["support"] = self._probe(interpreter, _SUPPORT_CODE, "support")
+                    # A check name that nothing implements is a claim with no
+                    # evidence behind it. It fails here rather than silently
+                    # reusing another profile's probe, which is what let the
+                    # old fixed support list answer a question this profile
+                    # never asked.
                     result = {
-                        "ok": bool(checks["support"].get("ok")),
-                        "detail": checks["support"].get("detail"),
+                        "ok": False,
+                        "detail": (
+                            f"health check {name} has no probe: the manifest claims "
+                            "something nothing verifies"
+                        ),
                     }
                 checks[name] = result
                 if not result.get("ok"):
+                    failed = failed + (name,)
+            for code in PROFILES[profile].get("adapters", ()):
+                package = str((ADAPTERS.get(code) or {}).get("import_package") or "")
+                if not package:
+                    # Transferred code whose import contract was never verified gets
+                    # NO adapter check: there is nothing to prove, and inventing an
+                    # import path for someone else's package would be a guess.
+                    continue
+                name = f"adapter:{code}"
+                report("verifying", "verifying", f"Checking adapter {code}")
+                result = self._probe(interpreter, _adapter_probe_code(package), "adapter")
+                checks[name] = result
+                if not result.get("ok"):
+                    # An adapter that does not import is a hard failure: the worker
+                    # would otherwise call the failure an inference mystery, and a
+                    # pinned generation whose own package graph cannot import is not
+                    # a capability this build may advertise.
                     failed = failed + (name,)
             results[profile] = {
                 "healthy": not failed,
@@ -1155,14 +1288,28 @@ class RunnerInstaller:
                     ),
                 }
             detail = f"{kind} {payload.get(kind)}; torch {declared or cross or 'not reported'}"
-        elif kind == "support":
-            missing = tuple(
-                key
-                for key in ("numpy", "pillow", "trimesh", "huggingface_hub")
-                if not payload.get(key)
+        elif kind == "dependency":
+            deficits, optional_missing = _dependency_shortfall(payload)
+            pins = payload.get("pins") or ()
+            ok = bool(pins) and not deficits
+            if not pins:
+                detail = "the dependency probe was handed no pinned distributions to verify"
+            elif ok:
+                detail = (
+                    f"{len(pins)} pinned distributions present at their pinned versions"
+                )
+                if optional_missing:
+                    detail += f"; optional not installed: {', '.join(optional_missing)}"
+            else:
+                detail = f"the pins this profile declares are not what it carries: {'; '.join(deficits)}"
+        elif kind == "adapter":
+            failure = payload.get("import_error")
+            ok = failure is None
+            detail = (
+                f"adapter {payload.get('package')} imports at {payload.get('file') or 'no file reported'}"
+                if ok
+                else f"adapter package {payload.get('package')} does not import: {failure}"
             )
-            ok = not missing
-            detail = f"versions {payload}" if ok else f"missing {', '.join(missing)}"
         return {"ok": ok, "detail": detail, "payload": payload}
 
     def _persist(self, profiles, environments, health) -> None:
@@ -1231,7 +1378,10 @@ class RunnerInstaller:
                 info.update({"healthy": False, "failed": ("environment",)})
                 recorded[profile] = info
                 continue
-            outcome = self._check((profile,), {profile: {"python": interpreter}})
+            outcome = self._check(
+                (profile,),
+                {profile: {"python": interpreter, "directory": info.get("directory") or ""}},
+            )
             results[profile] = outcome.get(profile, {"healthy": False})
             if outcome.get(profile, {}).get("healthy") != info.get("healthy"):
                 changed = True

@@ -83,6 +83,14 @@ PIPELINE_CLASS = "Hunyuan3DDiTFlowMatchingPipeline"
 PIPELINE_VARIANT = "fp16"
 REQUIRED_CHECKPOINT_FILE = "config.yaml"
 
+# What this module can actually do, stated where the launcher can read it. The
+# launcher refuses an action that is not declared here, so a mapping elsewhere
+# cannot make a geometry module answer for a capability it never implemented:
+# ``repaint_texture`` used to resolve to this module, which reads images and
+# writes a mesh and has no texture, paint or background-removal code at all
+# (upstream keeps those in hy3dgen/texgen and hy3dpaint, not provisioned here).
+CAPABILITIES: frozenset[str] = frozenset({"generate"})
+
 HUNYUAN_2_0_ADAPTER = "hunyuan3d-2"
 HUNYUAN_2_1_ADAPTER = "hunyuan3d-2.1"
 
