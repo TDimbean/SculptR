@@ -347,3 +347,33 @@
 - Pointers: the runner's one decision layer is `runtime.py license_gate`; upstream access controls
   (a gated repo, an authentication wall, a removed source) stay as ordinary `HubError` / download
   errors in `hub.py`, and no HF access token is sent -- documented in README-2.md.
+
+## 2026-11-20 (session 2026-11-20-q7mt, T-043)
+
+- Root cause of the worker's environment problem was the FLAGS, not argv[0]: `daemon._inference`
+  already started the persisted interpreter, but `-I -s` blinds a venv launcher to its OWN
+  environment (no `site`, no `pyvenv.cfg` read), so `<env>/<lib>/site-packages` never enters the
+  search order -- which is exactly why the code passed `--env` and did `sys.path[:0] = [...]`. The
+  health probes never had that wound (`_probe` uses `-E -u`). DO NOT RE-ADD `-I`, `-s`, `--env` or
+  a `sys.path` patch: the worker must be `<launcher> -u` and let the environment resolve itself.
+  `tests/test_runner_worker_environment.py` guards all four.
+- Decision: the environment the worker claims is VERIFIED, never injected: hard rule is that the
+  child started as `<env>/Scripts/python.exe` (nt) / `<env>/bin/python` (posix); a launcher that is
+  a symlink or a copy of the base build passes (uv installs it that way), so `sys.executable`
+  resolving back to the base interpreter is NOT treated as a foreign interpreter. The foreign half
+  is a `site-packages` entry in `sys.path` outside the environment. WHY split it this way: the
+  pinned stack is only meaningful if the launcher is the environment's; anything else imports
+  whatever that interpreter carries.
+- Decision: a recorded interpreter path that is not the environment's launcher raises
+  `ValueError` -> `RuntimeSetupError("environment_refused", artifact=profile)` (Repair is the way out).
+  Refused rather than followed, because Blender's bundled python, a system python, a sibling
+  environment or a python-build-standalone seeding shim (`Lib/venv/scripts/nt/python.exe`) would
+  each import an unpinned torch. Same rule now also feeds `runtime_setup._health` through an
+  `_ISOLATION_CODE` probe, so a pinned-but-unreachable stack never reports ready.
+- Gotcha: an edit that ends on a triple-quoted block opener can swallow the NEXT constant's opener
+  line (`_SPCONV_CODE = """` was eaten while inserting `_ISOLATION_CODE`); `python -m compileall -q
+  sculptr` caught it in one second. Run compileall before the suite after any multi-line string edit.
+- Honest boundary recorded for the next session: no uv run, no torch wheel installed, no CUDA
+  queried, no inference, no mesh exported -- the isolation verdicts are unit-proven against
+  synthetic child reports plus source-shape guards; the real uv `pyvenv.cfg` behaviour still needs
+  observation on hardware (objective 5).

@@ -40,17 +40,49 @@ def _write_state(state_path: Path, status: str, phase: str, percent: int, messag
     _atomic_write(state_path, value)
 
 
-def _environment_paths(env: Path | None) -> list[str]:
-    """Put a provisioned environment's packages in front of the interpreter's own.
+class WorkerEnvironmentMismatch(RuntimeError):
+    """The worker is not running inside the environment it was told to use."""
 
-    A uv venv already sees its `site-packages`; this is the belt for the case
-    where the worker runs on the pinned base interpreter instead, so a backend
-    can never fall back to whatever torch happens to be on the machine.
+
+def _environment_check(env: Path | None) -> dict:
+    """Report whether this process really is the environment's own interpreter.
+
+    Nothing here touches ``sys.path``. A uv venv resolves its own packages
+    through its launcher, so the launcher's identity is the fact worth checking:
+    an interpreter that is not ``<environment>/Scripts/python.exe`` (Windows) or
+    ``<environment>/bin/python`` (POSIX) carries whatever packages that machine
+    happens to have, and a pinned checkpoint must never be loaded there. A
+    ``site-packages`` tree that lives outside the environment in the search
+    order is the other half: it means some foreign tree was put ahead of the
+    environment's own.
     """
     if env is None:
-        return []
-    site_packages = Path(env) / "site-packages"
-    return [str(site_packages)] if site_packages.is_dir() else []
+        raise WorkerEnvironmentMismatch(
+            "the worker was started without naming its environment"
+        )
+    root = Path(str(env)).resolve()
+    launcher = "python.exe" if os.name == "nt" else "python"
+    scripts = "Scripts" if os.name == "nt" else "bin"
+    expected = root / scripts / launcher
+    reported = Path(str(sys.executable or ""))
+    if not reported or not (
+        reported == expected or reported.resolve() == expected.resolve()
+    ):
+        raise WorkerEnvironmentMismatch(
+            f"this worker runs on {reported or 'nothing reported'}, not the environment launcher {expected}"
+        )
+    foreign = [
+        str(Path(entry))
+        for entry in sys.path
+        if Path(str(entry)).name == "site-packages"
+        and Path(str(entry)).resolve()
+        and not Path(str(entry)).resolve().is_relative_to(root)
+    ]
+    if foreign:
+        raise WorkerEnvironmentMismatch(
+            f"the import path carries packages from outside the environment: {', '.join(foreign[:3])}"
+        )
+    return {"executable": str(reported), "environment": str(root)}
 
 
 def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
@@ -58,11 +90,24 @@ def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
         request = json.loads(request_path.read_text(encoding="utf-8"))
         action = request["action"]
         module_name = BACKEND_MODULES[action]
-        sys.path[:0] = _environment_paths(env)
+        self_check = _environment_check(env)
         module = importlib.import_module(module_name)
         run_action = getattr(module, "run_action")
         if not callable(run_action):
             raise TypeError(f"{module_name}.run_action is not callable")
+    except WorkerEnvironmentMismatch as error:
+        # Refused before any model is loaded: the interpreter is not this
+        # environment's, so nothing here is pinned and nothing here is safe to
+        # run. Repairing the runner is the only way out of this state.
+        _write_state(
+            state_path,
+            "failed",
+            "environment",
+            0,
+            f"Worker refused: {error}",
+            error_code="worker_environment_refused",
+        )
+        return 2
     except (OSError, ValueError, KeyError, AttributeError, TypeError, ImportError) as error:
         _write_state(
             state_path,
@@ -77,6 +122,7 @@ def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
     def progress(phase: str, percent: int, message: str) -> None:
         _write_state(state_path, "running", phase, percent, message)
 
+    progress("starting", 1, f"Environment check: {self_check['executable']}")
     try:
         output = run_action(request, progress)
         output_path = Path(output)
@@ -103,9 +149,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
-    # Optional: run the worker inside one provisioned environment so a backend
-    # cannot import an unpinned torch that happens to sit on this machine.
-    parser.add_argument("--env", required=False, type=Path)
+    # Required: the environment this worker claims to run inside. The worker
+    # verifies it against its own launcher and refuses the run if it is not
+    # that environment -- the argument never extends the import path.
+    parser.add_argument("--environment", required=True, type=Path)
     arguments = parser.parse_args()
     return run(arguments.request, arguments.state, arguments.env)
 

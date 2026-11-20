@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 import json
+import os
 from pathlib import Path
 
 from .runtime_manifest import ARTIFACTS, LICENSES, PROFILES, RUNNER_VERSION, artifact_identity
@@ -77,6 +78,83 @@ def license_gate(rule_key: str, acknowledged: bool) -> dict:
         "license": rule.get("name", rule_key),
         "license_url": rule.get("url"),
         "note": rule.get("note", ""),
+    }
+
+
+def environment_launcher(os_name: str) -> tuple[str, str]:
+    """Where an environment keeps its own launcher, per platform."""
+    return ("Scripts", "python.exe") if os_name == "nt" else ("bin", "python")
+
+
+def environment_interpreter(environment, recorded: str = "", *, os_name: str | None = None) -> Path:
+    """The interpreter that belongs to one provisioned environment, or refuse.
+
+    A uv venv is reachable only through its own launcher: Windows keeps it at
+    ``<environment>/Scripts/python.exe``, POSIX at ``<environment>/bin/python``.
+    That launcher is what makes the environment's packages importable at all, so
+    it -- and not a path handed to some other interpreter -- is the worker's
+    entry point. A path read back from the persisted state is honoured ONLY when
+    it is exactly that launcher: a state file naming Blender's own interpreter, a
+    system python, a sibling environment, or a distribution shim (a python-build-
+    standalone tree ships ``Lib/venv/scripts/nt/python.exe``, a seeding shim that
+    knows no environment) is refused rather than obeyed, because running there
+    would import whatever that interpreter happens to carry.
+    """
+    name = os_name or os.name
+    directory, launcher = environment_launcher(name)
+    expected = Path(str(environment)) / directory / launcher
+    if not recorded:
+        return expected
+    candidate = Path(str(recorded))
+    if not candidate.is_absolute():
+        raise ValueError("the recorded interpreter is not an absolute path")
+    if candidate.resolve() != expected.resolve():
+        raise ValueError(
+            "the recorded interpreter is not the environment's own launcher "
+            f"{expected}"
+        )
+    return candidate
+
+
+def environment_isolation(environment, payload, *, os_name: str | None = None) -> dict:
+    """Whether a worker's own report says it ran inside one environment.
+
+    ``payload`` carries what the child printed about itself: ``executable`` (the
+    interpreter that ran) and ``sys_path`` (the import search order). The rule is
+    the launcher plus the absence of any foreign package tree -- nothing here
+    looks at where the host sits, and nothing here patches ``sys.path``: a uv
+    venv resolves its own packages, and a hand-prefixed path would only let
+    another tree shadow them.
+    """
+    root = Path(str(environment)).resolve()
+    directory, launcher = environment_launcher(os_name or os.name)
+    expected = root / directory / launcher
+    problems: list[str] = []
+    reported = Path(str(payload.get("executable") or ""))
+    # The launcher may be a symlink or a copy of the base build; what matters is
+    # that the child was started AS this environment's launcher, so either the
+    # reported path is that launcher or both spell the same file. Resolving a
+    # symlink to the base interpreter is not a foreign interpreter: uv installs
+    # the environment's launcher that way.
+    if not reported or not (
+        reported == expected or reported.resolve() == expected.resolve()
+    ):
+        problems.append(
+            f"ran on {reported or 'nothing reported'}, not the environment launcher {expected}"
+        )
+    foreign: list[str] = []
+    for entry in payload.get("sys_path") or ():
+        candidate = Path(str(entry))
+        if candidate.name != "site-packages":
+            continue
+        resolved = candidate.resolve()
+        if resolved and not resolved.is_relative_to(root):
+            foreign.append(str(candidate))
+    if foreign:
+        problems.append(f"import path carries packages from outside: {', '.join(foreign[:3])}")
+    return {
+        "ok": not problems,
+        "detail": "; ".join(problems) if problems else f"launcher {expected}, no foreign package trees",
     }
 
 
@@ -241,6 +319,9 @@ __all__ = [
     "STATE_FILE",
     "runner_root",
     "license_gate",
+    "environment_launcher",
+    "environment_interpreter",
+    "environment_isolation",
     "plan",
     "eligible_profiles",
     "estimate",

@@ -321,7 +321,19 @@ EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries
   restricted authorization kept. Suite Ran 116, 0 failed (one real leftover caught: `test_runtime_progress.py:74`
   still passed a place argument to `estimate`); repo-wide grep for `territor` and for the old geography
   strings = no matches. Details: `.handoff/log/2026-11-20-v8wk.md`.
-- [ ] T-043 objective 2 -- worker interpreter selection: `daemon.py` appends `--env <environment>` and
-      `inference_runner.py` prefixes `sys.path` with `<env>/site-packages`; instead launch workers with the
-      environment's own interpreter (`<environment>/Scripts/python.exe` on Windows,
-      `<environment>/bin/python` on Linux), no foreign site-packages injection, then prove isolation.
+- [x] T-043 objective 2 -- worker interpreter selection and isolation DONE: `daemon._inference` resolves
+  the interpreter through the new `runtime.environment_interpreter` (refuses a recorded path that is not
+  `<env>/Scripts/python.exe` on nt / `<env>/bin/python` on posix -> `RuntimeSetupError("environment_refused")`),
+  worker argv lost `-I -s` and `--env` and now starts the launcher with `-u` plus a required
+  `--environment <env>`; `inference_runner.py` dropped `_environment_paths`/`sys.path[:0]` and gained
+  `WorkerEnvironmentMismatch` + `_environment_check` (must be the environment launcher, no foreign
+  `site-packages` in `sys.path`), failing as `worker_environment_refused` BEFORE any import; `runtime_setup._health`
+  runs `_ISOLATION_CODE` per profile through `environment_isolation`, so an environment whose launcher is
+  not its own is never reported ready. Suite Ran 126, 0 failed (116 before; +10 in
+  `tests/test_runner_worker_environment.py`, incl. source guards that keep `-I`/`-s`/`--env`/`sys.path[:0]`
+  removed). `compileall` exit 0. Not verified: no uv run, no torch installed, no CUDA, no inference, no mesh.
+  Details: `.handoff/log/2026-11-20-q7mt.md`.
+- [ ] T-044 objective 3 -- one shared environment for compatible profiles (`envs/<shared>`), isolated
+      environments only for a demonstrated dependency conflict; `runtime_manifest.PROFILES` env names
+      collapsed, `_build_environments` + `_persist` + `uninstall` follow; rewrite `README-2.md:159`
+      ("never re-used across workers") when it lands.

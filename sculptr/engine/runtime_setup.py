@@ -41,6 +41,7 @@ from ..runtime import (
     RUNNER_MODEL_ID,
     STATE_FILE,
     eligible_profiles,
+    environment_isolation,
     journal_entries,
     license_gate,
     plan,
@@ -371,6 +372,17 @@ if result["cuda_available"]:
     result["allocated_bytes"] = int(torch.cuda.memory_allocated())
     torch.cuda.empty_cache()
 print(json.dumps(result))
+"""
+
+_ISOLATION_CODE = """
+import json
+import sys
+
+# What the child says about ITSELF: the interpreter that ran it, and the search
+# order it used. Both are read against the environment directory by
+# runtime.environment_isolation, so a wheel stack that is pinned but reachable
+# only through a foreign tree still fails here.
+print(json.dumps({"executable": sys.executable, "sys_path": [entry for entry in sys.path if entry]}))
 """
 
 _SPCONV_CODE = """
@@ -856,6 +868,24 @@ class RunnerInstaller:
             interpreter = Path(environments[profile]["python"])
             checks: dict[str, dict] = {}
             failed: tuple[str, ...] = ()
+            # A pinned wheel stack is only usable if the interpreter that runs
+            # the worker is THIS environment's own launcher and sees no foreign
+            # package tree. That question is decided apart from the wheel
+            # checks, because a stack can be perfectly pinned and still be
+            # reachable only through another interpreter's packages.
+            probe = self._probe(interpreter, _ISOLATION_CODE, "isolation")
+            payload = probe.get("payload") or {}
+            isolation = (
+                environment_isolation(Path(environments[profile]["directory"]), payload)
+                if payload
+                else {
+                    "ok": False,
+                    "detail": redact(probe.get("detail") or "the isolation probe printed nothing"),
+                }
+            )
+            checks["environment"] = isolation
+            if not isolation["ok"]:
+                failed = failed + ("environment",)
             for name in PROFILES[profile].get("health_checks", ()):
                 report("verifying", "verifying", f"Checking {PROFILES[profile]['name']}")
                 if name in ("python", "torch", "cuda"):

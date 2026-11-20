@@ -124,7 +124,7 @@ _TRANSFER_STATUS = {
 # Provisioning lives in its own module so the daemon stays a dispatcher: the
 # runner shares the download engine's journals and reporting, not its HF client.
 from .runtime_setup import RunnerInstaller, RuntimeGateError, RuntimeSetupError
-from ..runtime import read_state as runner_read_state, runner_root
+from ..runtime import environment_interpreter, read_state as runner_read_state, runner_root
 from ..runtime_manifest import RUNNER_VERSION
 
 
@@ -1462,7 +1462,20 @@ class EngineDaemon:
         ]
         info = dict(pairs).get(profile) or {}
         runtime = Path(str(info.get("directory") or ""))
-        interpreter = Path(str(info.get("python") or ""))
+        # The recorded interpreter is not trusted as a path: it must be this
+        # environment's own launcher, because starting any other interpreter --
+        # Blender's bundled python, a system python, a sibling environment, a
+        # distribution shim -- would import whatever that one happens to carry
+        # instead of the pinned stack.
+        try:
+            interpreter = environment_interpreter(runtime, str(info.get("python") or ""))
+        except ValueError as error:
+            raise RuntimeSetupError(
+                "environment_refused",
+                f"The runner state names an interpreter that does not belong to this "
+                f"environment ({error}). Press Repair on the Runner card to rebuild it.",
+                artifact=profile,
+            ) from error
         if not state.get("runner_version") or not info or not interpreter.is_file():
             raise RuntimeSetupError(
                 "not_installed",
@@ -1490,22 +1503,33 @@ class EngineDaemon:
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             options = {}
         environment = self._runtime_environment()
-        self.log.event("inference_start", job=command["job_id"], action=action, runtime=str(runtime))
+        self.log.event(
+            "inference_start",
+            job=command["job_id"],
+            action=action,
+            runtime=str(runtime),
+            interpreter=str(interpreter),
+        )
         process = subprocess.Popen(
             [
                 str(interpreter),
-                "-I",
-                "-s",
+                # The environment's own launcher is what resolves the pinned
+                # packages, so the worker is deliberately NOT run isolated:
+                # -I/-s would blind exactly that launcher to its own
+                # environment, which is why the worker used to name the
+                # environment and prefix the import path by hand. -u only keeps
+                # progress lines unbuffered. Nothing is injected: the child's
+                # environment is an explicit allowlist that carries no
+                # PYTHONPATH or PYTHONHOME and sets PYTHONNOUSERSITE=1.
                 "-u",
                 str(runner),
                 "--request",
                 str(request_path),
                 "--state",
                 str(runtime_state),
-                # The worker runs isolated (-I/-s), so a uv venv's site-packages
-                # would otherwise be invisible: the environment is named
-                # explicitly instead of relying on interpreter magic.
-                "--env",
+                # Named so the worker can refuse a run that is not executing
+                # inside this environment; it never extends the search order.
+                "--environment",
                 str(runtime),
             ],
             cwd=job_directory,

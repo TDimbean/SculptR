@@ -18,8 +18,39 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 09:56 -- session 2026-11-20-v8wk (objective 1 committed; suite Ran 116,
-  0 failed, 20.2 s; `graphify update .` 1201 nodes / 3313 edges / 62 communities)
+- **Last updated:** 2026-11-20 10:13 -- session 2026-11-20-q7mt (T-043 objective 2 committed; suite
+  Ran 126, 0 failed, 21.3 s; `compileall` exit 0; `graphify update .` refreshed)
+- **Objective 2, worker interpreter selection (q7mt, T-043):** the real defect was the FLAGS, not argv[0].
+  `daemon._inference` already started the persisted interpreter as argv[0], but with `-I -s` the
+  worker's launcher was blinded to its OWN environment (no `site`, no `pyvenv.cfg`), so the venv's
+  `site-packages` were absent from the search order -- which is why the code passed `--env` and did
+  `sys.path[:0] = [<env>/site-packages]`. The probes never had that wound (`_probe` runs
+  `interpreter -E -u -c code`), so worker and probe disagreed with each other. Fix, in one rule now
+  shared by engine and tests (`sculptr/runtime.py`, pure): `environment_launcher` /
+  `environment_interpreter` / `environment_isolation`. `daemon._inference` resolves the recorded
+  interpreter through it -- anything that is not `<env>/Scripts/python.exe` (nt) or `<env>/bin/python`
+  (posix) raises `ValueError` and becomes `RuntimeSetupError("environment_refused", artifact=profile)`
+  pointing at Repair, so Blender's own interpreter, a system python, a sibling environment, a
+  python-build-standalone seeding shim (`Lib/venv/scripts/nt/python.exe`) or a relative path can never
+  be started. Worker argv is now `<launcher> -u inference_runner.py --request ... --state ...
+  --environment <env>`: no `-I`, no `-s`, no `--env`; the child environment is an explicit allowlist
+  with no `PYTHONPATH`/`PYTHONHOME` and `PYTHONNOUSERSITE=1`, so nothing is injectable and the venv
+  resolves itself. `inference_runner.py` lost `_environment_paths` and gained
+  `WorkerEnvironmentMismatch` + `_environment_check`, run BEFORE importing any backend: the process must
+  be that launcher (a symlinked or copied launcher is not treated as foreign, because uv installs it
+  that way) and no `site-packages` outside the environment may sit in `sys.path`; refusal writes
+  `phase="environment"`, `error_code="worker_environment_refused"`, exit 2, and the first progress line
+  names the interpreter that ran. `runtime_setup._health` runs a new `_ISOLATION_CODE` probe per profile
+  through `environment_isolation` as the `environment` health check, so a pinned-but-unreachable stack
+  never reports ready and Repair re-runs the same check. One botched edit swallowed the `_SPCONV_CODE`
+  opener; `compileall` caught it and it was repaired before the suite ran. New
+  `tests/test_runner_worker_environment.py` (10 cases) pins launcher shape per platform, five recorded-path
+  refusals, a posix-launcher-on-nt refusal, the isolation verdicts (pass, foreign interpreter, foreign
+  package tree, empty report) and two source guards that keep `-I`/`-s`/`--env`/`sys.path[:0]` gone.
+  Diff: 4 files, 203 insertions / 21 deletions. NOT verified, honestly: uv never ran, no torch wheel
+  installed, no CUDA queried, no checkpoint fetched, no inference run, no mesh exported, no panel
+  rendered -- a real uv venv still has to be observed on hardware for the launcher/`pyvenv.cfg` path.
+  Details: `.handoff/log/2026-11-20-q7mt.md`.
 - **Objective 1, territorial policy removed (v8wk):** the runner no longer holds any geographic or
   policy machinery. Deleted from `sculptr/runtime.py`: `TERRITORY_MEMBERSHIP` (90-entry country table
   with a mis-keyed `e-swatinis` entry), `territory_of`, and the `territory` argument of
@@ -328,17 +359,17 @@
 
 ### Next actionable step
 
-Objective 1 (territorial policy removed) is DONE and committed. Next, one bounded turn:
-objective 2 -- correct worker interpreter selection and prove isolation. Today `daemon.py` appends
-`--env <environment>` to the worker argv and `sculptr/engine/inference_runner.py` prepends
-`<env>/site-packages` to `sys.path`, which is insufficient: Blender's own interpreter can still resolve
-an unpinned `torch` first. The worker must instead be launched through the environment's own
-interpreter -- `<environment>/Scripts/python.exe` on Windows, `<environment>/bin/python` on Linux, the
-same path the installer already computes as `venv_python` in `_build_environments` -- with no
-`sys.path` surgery, then verified: an unpinned import must fail in a worker and a pinned import must
-resolve inside that environment. After that: objective 3 (one shared environment for compatible
-profiles, isolated environments only for demonstrated dependency conflicts), 4 (standalone Hunyuan
-geometry backend referencing the ComfyUI-native path without depending on it), 5 (real CUDA inference +
-mesh export), 6 (Hi3DGen geometry + normal estimation + foreground segmentation as one installation).
-The unified Runner install box stays intact throughout; model checkpoints stay separately downloadable
-and PyTorch/CUDA/venvs never become separate UI downloads.
+Objectives 1 and 2 are DONE and committed. Next, one bounded turn: objective 3 (T-044) --
+consolidate the compatible per-profile environments into ONE shared environment, keeping an isolated
+environment only where a dependency conflict is demonstrated (the spconv/xformers ABI checks against
+the torch build inside `runtime_setup._health` are the evidence that would justify one). Touch
+`runtime_manifest.PROFILES` (the `env` names collapse), `runtime_setup._build_environments` (one
+`uv venv` and one `uv pip install` pass over the union of pinned wheels, still by absolute path and
+still never added to `PATH`), and `_persist` / `uninstall` / `_check` so the persisted
+`profiles.<profile>.python` keeps pointing at the shared launcher -- `daemon._inference` verifies that
+path through `runtime.environment_interpreter`, so a shared environment stays verifiable for free.
+Rewrite the `README-2.md:159` sentence that today claims the pins are "never re-used across workers".
+The unified Runner install box stays one box regardless of how many environments or transfers sit
+behind it; model checkpoints stay separately downloadable and PyTorch/CUDA/venvs never become
+separate UI downloads. Then objective 4 (standalone Hunyuan geometry backend referencing the
+ComfyUI-native path without depending on it), 5 (real CUDA inference + mesh export), 6 (Hi3DGen).
