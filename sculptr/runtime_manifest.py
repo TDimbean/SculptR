@@ -432,8 +432,40 @@ PROFILES: dict[str, dict[str, Any]] = {
         "cuda": "cu124",
         "adapter": "hunyuan3d-2.1",
         "license_rule": "tencent-hunyuan-community",
-        "pypi_pins": ("numpy==1.26.4", "pillow==11.0.0", "trimesh==4.5.3", "huggingface_hub==0.25.2"),
-        "optional_pypi_pins": ("nvidia-ml-py==12.560.0",),
+        # What the geometry worker needs is taken from upstream's import graph,
+        # verified on 2026-11-20, not from a requirements file: ``import
+        # hy3dgen.shapegen`` runs shapegen/__init__.py, which imports pipelines
+        # (pyyaml, tqdm, diffusers), postprocessors (pymeshlab at module top) and
+        # preprocessors, and the model registries reach models/conditioner.py,
+        # which imports transformers (the CLIP/DINOv2 image encoders) and
+        # torchvision at module top. The weights themselves load through
+        # diffusers' safetensors reader, so safetensors is pinned rather than
+        # left to pip's transitive resolution. Versions follow upstream 2.1's
+        # requirements.txt, the pins cut against this same torch 2.5.1+cu124.
+        # einops, opencv-python, omegaconf and pygltflib are named by the
+        # upstream requirements list but not by the verified eager import path
+        # (they serve the demo/preprocess and glb-reading routes), so they are
+        # optional: a missing one must not stall provisioning of a worker that
+        # never reaches that route.
+        "pypi_pins": (
+            "numpy==1.26.4",
+            "pillow==11.0.0",
+            "trimesh==4.5.3",
+            "huggingface_hub==0.25.2",
+            "diffusers==0.30.0",
+            "safetensors==0.4.4",
+            "pyyaml==6.0.2",
+            "tqdm==4.66.5",
+            "transformers==4.46.0",
+            "pymeshlab==2022.2.post3",
+        ),
+        "optional_pypi_pins": (
+            "nvidia-ml-py==12.560.0",
+            "einops==0.8.0",
+            "opencv-python==4.10.0.84",
+            "omegaconf==2.3.0",
+            "pygltflib==1.16.3",
+        ),
         "health_checks": ("python", "torch", "cuda", "trimesh", "hub"),
         "models": ("hunyuan", "hunyuan_mv"),
         "memory_note": (
