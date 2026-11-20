@@ -37,7 +37,70 @@
   status, so it sits under the status line, not under the bar.
   `tests/test_ui_reason_slots.py` pins the shape in both card drawers.
 
+- 2026-11-20 The geometry implementation is chosen by the CATALOG IDENTITY carried in the
+  generate command (`model_id`), never by which pin pair happens to be installed. WHY: the two
+  Hunyuan generations resolve their weight files differently (safetensors against ckpt) and
+  import different packages, so inferring from disk silently runs one generation's loader against
+  the other's weights, and a DiT against a mismatched VAE corrupts the mesh silently -- nothing
+  downstream would notice. `catalog.geometry_model_id(multiview)` is the one rule (extra views
+  -> `hunyuan_mv` / 2.0 pair, otherwise `hunyuan` / 2.1 pair); the backend refuses an unknown or
+  missing identity by name.
+- 2026-11-20 Pinned adapter code is INSTALLED into the environment's own `site-packages`, never
+  pushed onto a search path. WHY: `inference_runner.py` forbids foreign `site-packages` in the
+  search order and forbids `PYTHONPATH`/`sys.path` inserts, and the isolation health check
+  refuses a search path that reaches any tree outside the environment -- an unpacked archive is
+  a payload, not importable Python. `runtime_setup._install_adapters` copies the `ADAPTERS[code]
+  ["install"]` pairs there, after checking `["members"]` (what upstream's own `__init__.py`
+  relative-imports at that revision).
+- 2026-11-20 2.1's geometry package is the INNER `hy3dshape/hy3dshape` directory; the outer
+  repository directory has no `__init__.py` at revision `82920d6`, so it is a namespace
+  directory, not an importable package. WHY it matters: installing the inner tree under the
+  plain name `hy3dshape` is what makes `import hy3dshape.pipelines` resolve without upstream's
+  own `sys.path.insert` dance; installing the outer one would put a non-package on the path.
+- 2026-11-20 ONE environment carries BOTH geometry code trees
+  (`PROFILES["hunyuan"]["adapters"] = ("hunyuan3d-2.1", "hunyuan3d-2")`). WHY not two stacks:
+  one venv cannot hold two builds of one distribution, but two code trees are not builds -- the
+  conflict rule that forces separate environments is about pinned package builds (torch ABI,
+  spconv/xformers wheels), and nothing here pins two builds. `hi3dgen` carries the plural key
+  too and has no verified import contract, so its archive stays unpack-only.
+- 2026-11-20 `transformers==4.48.0` is pinned for the hunyuan stack against the PINNED
+  revisions, not main: 2.0's `setup.py` at `f8db6309` declares the floor `>=4.48.0`, 2.1's
+  root `requirements.txt` at `82920d6` ships the tested `==4.46.0`, 2.0's `requirements.txt`
+  declares no version at all. WHY the floor: a floor is a requirement one revision states, an
+  exact pin is only what upstream was released against, and one environment cannot carry two
+  builds -- so the only satisfiable reading keeps the floor. Whether 2.1 runs clean at 4.48 is
+  proven by the health probe (T-047g), NOT assumed. The re-pin does not rename the environment:
+  `environment_name` derives from CPython/CUDA/torch only.
+- 2026-11-20 Neither pinned revision declares Pillow, yet both `pipelines.py` files do
+  `from PIL import Image`; 2.0's root `requirements.txt` has no Pillow line. WHY it stays
+  pinned: the verified eager import graph, not that file. Neither repo has a
+  `requirements_gpu.txt`.
+
 ## Gotchas
+
+- 2026-11-20 The catalog pins weight files by EXTENSION PER GENERATION:
+  `hunyuan3d-dit-v2-1/model.fp16.ckpt` (sha256 `6b519fc7...`) and
+  `hunyuan3d-vae-v2-1/model.fp16.ckpt` (`5cbe97f2...`) for 2.1,
+  `hunyuan3d-dit-v2-mv/model.fp16.safetensors` (`d36f5881...`) and
+  `hunyuan3d-vae-v2-0/model.fp16.safetensors` (`abbad221...`) for 2.0. A gate that assumes one
+  extension per generation (the old `CKPT_EXTENSION`) refuses a COMPLETE checkpoint -- the
+  2.1 route was dead before the identity table landed. `smart_load_model` on both revisions
+  builds the name as `model<variant>.<extension>` with `extension` from `use_safetensors`, so
+  the loader flag and the file name are one decision.
+- 2026-11-20 Changing the manifest changes the runner's TRANSFER IDENTITY: new durable job, the
+  old interrupted job's bytes stay on disk but its records belong to the old identity, and
+  provisioning re-credits from zero -- reuse is per state record (`runtime_setup.py:535` reads
+  `installed`/`verified` for that transfer id) plus an exact-size `.staged` file
+  (`hub.py:485 stage_reuse`); `_final_matches` reuse exists only on the model channel
+  (`hub.py:1143`), not in provisioning. Expect an orphaned old runner transfer beside a new one
+  in a live root; nothing gets deleted, wheels may be fetched twice.
+- 2026-11-20 A GitHub source archive publishes NO digest and NO byte length, so a pinned
+  `kind="source_archive"` artifact carries `sha256=None, size=None, verified=False` and its
+  length must come from `announce_size` on the release CDN (both
+  `release-assets.githubusercontent.com` and `objects.githubusercontent.com` are already in
+  `_TRUSTED_RELEASE_CDNS`). If the announcement fails, provisioning refuses with
+  `artifact_without_length` and the profile stays unavailable -- never paper a missing length
+  with a guessed one.
 
 - 2026-11-17 Blender swallows an extension import failure into one reported line
   (`name 'Any' is not defined`), so a whole extension dies silently. The trigger class:

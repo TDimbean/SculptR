@@ -8,23 +8,57 @@
 - [x] T-047c Reconcile the hunyuan backend against the verified upstream API -- CLOSED 17:57 (session
       2026-11-20-b6nq): committed `f9b0f6f` (3 files); full suite `Ran 200 tests in 23.676s` OK, exit 0;
       see the Done entry below for the fixture-vs-defect call, the verified upstream shapes and the pins.
-- [ ] T-047d NEXT OBJECTIVE (queued 17:57) -- synchronize the installed Blender extension
+- [ ] T-047d NEXT OBJECTIVE (queued 17:57, extended 23:58) -- synchronize the installed Blender extension
       (`%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\sculptr`) with the repo, restart
       the engine daemon, verify the live journal migration actually rewrote the durable records WITHOUT
       ever logging a removed value, and prepare -- not run -- real runner recovery + installation.
+      Carried from T-047f, all of it UNVERIFIED until a machine allows the downloads:
+      1. Two new `kind="source_archive"` artifacts (`hunyuan3d-2.1-source`, `hunyuan3d-2-source`, both
+         platforms) moved the runner transfer identity. Nothing on disk was deleted, and the interrupted
+         2.59 GB of 5.26 GB attempt keeps its bytes, but its durable job now belongs to the OLD identity:
+         expect an orphaned old runner transfer beside a new one in the live root, and provisioning
+         re-credits from zero because reuse is per state record (`runtime_setup.py:535` reads
+         `installed`/`verified` for that transfer id) plus an exact-size `.staged` file
+         (`hub.py:485` `stage_reuse`) -- a promoted-final wheel is not reused. Decide in T-047d whether
+         the old identity's records should be discarded or whether provisioning should also reuse a
+         final file that already matches (`hub._final_matches` exists on the model channel only).
+      2. The new archives publish no digest and no byte length (`sha256=None`, `size=None`,
+         `verified=False`): their length must come from `announce_size` on the release CDN, and if that
+         announcement fails, provisioning refuses with `artifact_without_length` and the hunyuan profile
+         stays unavailable -- record what actually happened, do not paper it with a guessed length.
+      3. Adapter code install into the environment's own `site-packages` (`_install_adapters`) is
+         unverified live: no health check yet proves `hy3dshape.pipelines` / `hy3dgen.shapegen` import
+         inside the built environment. That belongs with T-047g's probe work, and until it passes, no
+         real inference support may be claimed.
 - [ ] T-047e Resume actual runner installation + CUDA inference validation (needs network; this
       sandbox blocks DNS with `os error 11003`).
-- [ ] T-047f Adapter identity, found while reconciling T-047c: `PROFILES["hunyuan"]["adapter"]` provisions
-      `hunyuan3d-2.1`, whose shape code is the `hy3dshape` package, while `sculptr_hunyuan_backend.py`
-      imports `hy3dgen.shapegen` -- the 2.0 shapegen. One profile carries one adapter code, so either the
-      profile pins `hunyuan3d-2` (then the v2.1 `hunyuan3d-dit-v2-1` weights pin needs its own stack) or
-      the backend moves to `hy3dshape.pipelines` (upstream 2.1 usage needs a `sys.path` insert, which this
-      worker forbids). Blocking any real generation run; needs a decision before T-047e's first generation.
-- [ ] T-047g Health honesty for the new pins: `_SUPPORT_CODE` in `engine/runtime_setup.py` checks a
-      hardcoded numpy/PIL/trimesh/hub list, so the six pins added to `PROFILES["hunyuan"]["pypi_pins"]`
-      are installed but never proven present. Make the probe verify the profile's own pinned set, and keep
-      the hi3d profile honest -- the current probe already demands `huggingface_hub` for a stack that never
-      pinned it.
+- [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
+      BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
+      command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);
+      both code trees are provisioned into the ONE environment through the existing unified runner installer
+      and installed into its own `site-packages`, so no second stack and no `sys.path` insert. The
+      latent gate bug this exposed (`CKPT_EXTENSION` demanded `.safetensors` while the catalog pins
+      `hunyuan3d-dit-v2-1/model.fp16.ckpt`) is fixed by an identity-driven weights name + `use_safetensors`.
+      transformers re-pinned `4.46.0 -> 4.48.0` against the pinned revisions (recorded, see the Done entry);
+      committed with this handoff; full suite `Ran 223 tests in 23.864s` `OK`. Queued after: T-047g, T-047d, T-047e.
+- [ ] T-047g Health honesty for the pins, extended by T-047f (queued 23:58):
+      1. `_SUPPORT_CODE` in `engine/runtime_setup.py` checks a hardcoded numpy/PIL/trimesh/hub list, so
+         the pins `PROFILES["hunyuan"]` declares are installed but never proven present; make the probe
+         verify the profile's OWN pinned set (the hi3d profile already demands `huggingface_hub` for a
+         stack that never pinned it -- that half is a false claim, not a gap).
+      2. The transformers decision must be PROVEN at import time, not assumed: at the pinned revisions
+         2.0's `setup.py` declares the floor `transformers>=4.48.0` while 2.1's `requirements.txt` ships
+         the tested pin `transformers==4.46.0`; the stack keeps the floor (one env cannot carry two
+         builds, and a floor is a requirement while an exact pin is only what upstream was released
+         against), so the health pass must import `hy3dshape.pipelines` (2.1's real module graph,
+         conditioner included) at 4.48 and refuse if it fails. Same rule for 2.0's `hy3dgen.shapegen`.
+      3. Neither pinned revision declares Pillow at all (2.0's `requirements.txt` has no Pillow line,
+         2.1's geometry-only `hy3dshape/hy3dshape/requirements.txt` is unpinned), yet `pipelines.py` in
+         both does `from PIL import Image` -- Pillow stays pinned from the verified import graph, and
+         that is what the probe must prove. Neither repo has a `requirements_gpu.txt`.
+      4. `rembg`/`onnxruntime` stay deliberately unpinned (they are upstream's background-removal route,
+         not this worker's dependency); if the alpha refusal should become an auto-fix, that pin is a
+         separate decision, not a side effect.
 
 - [ ] T-019 Docs + final handoff -- refresh after the cleanup finishes
 - [ ] T-026 Live-Blender check left open by T-025 -- the two notice panels (Add-on Preferences box,
@@ -44,6 +78,76 @@
         the 5 test setUps -- both left as proposals.
 
 ## Done
+
+- [x] T-047f Dual geometry implementations selected by catalog identity, both provisioned into ONE
+      environment -- closed 23:58 (session 2026-11-20-h4jx), committed `e002f1f`
+      (9 files: `sculptr/engine/sculptr_hunyuan_backend.py`, `sculptr/runtime_manifest.py`,
+      `sculptr/engine/runtime_setup.py`, `sculptr/catalog.py`, `sculptr/operators.py`, `sculptr/ui.py`,
+      `tests/test_hunyuan_geometry_backend.py`, `tests/test_runtime_shared_environment.py`, + new
+      `tests/test_runner_adapter_provisioning.py`).
+      Identity table: `GEOMETRY_BY_MODEL` in the backend maps the catalog `model_id` to
+      `{adapter, package, dit, vae, weights, use_safetensors, repository, revision}` --
+      `hunyuan` -> `hunyuan3d-2.1` / `hy3dshape.pipelines` / `hunyuan3d-dit-v2-1` + `hunyuan3d-vae-v2-1`
+      / `model.fp16.ckpt` / `use_safetensors=False`; `hunyuan_mv` -> `hunyuan3d-2` /
+      `hy3dgen.shapegen` / `hunyuan3d-dit-v2-mv` + `hunyuan3d-vae-v2-0` /
+      `model.fp16.safetensors` / `True`. The identity is READ, never inferred: a request with no
+      `model_id` or an unknown one refuses by name, and a complete pin pair for the other generation
+      on disk does not decide anything (the two resolve weight files differently, so guessing silently
+      runs the wrong loader).
+      Defect this exposed and fixed: the gate demanded one extension (`CKPT_EXTENSION =
+      "model.fp16.safetensors"`) while the catalog pins `hunyuan3d-dit-v2-1/model.fp16.ckpt`
+      (sha256 `6b519fc7...`) -- the 2.1 route therefore refused a COMPLETE v2-1 checkpoint. Weights
+      names and `use_safetensors` now travel per identity; `_require_checkpoint_files` still names
+      EVERY missing member.
+      Shared, deliberately: `_prepare_images` (views resolved before Pillow, alpha refusal, handle
+      closed), `_clamp_settings`, progress phases `locating 2 / loading 20 / denoise 85 / export 95`,
+      worker lifecycle and `mesh.export(str(output))` are one path for both generations; the sampling
+      kwargs are the intersection of both verified `__call__` signatures, so one call shape drives
+      both (2.1 additionally accepts `mask`, which stays unused). `mc_algo` stays unused: 2.1
+      deprecated it and its recommendation is an attribute poke into the VAE, which is not a validated
+      need here.
+      Provisioning: `PROFILES["hunyuan"]["adapters"] = ("hunyuan3d-2.1", "hunyuan3d-2")` (the key went
+      plural, `hi3d` now carries `("hi3dgen",)` too, and the shared-environment fixture followed);
+      two `kind="source_archive"` artifacts per platform with `depends_on` the pinned CPython, and
+      `ADAPTERS` gained the install contract (`install`: archive-relative -> `site-packages`
+      destination; `members`: what upstream's own `__init__.py` relative-imports at that revision).
+      2.1 copies the INNER `hy3dshape/hy3dshape` tree to `site-packages/hy3dshape` -- the outer
+      repository directory has no `__init__.py` at the pinned revision, so it is a namespace
+      directory, not a package, and installing the inner one under the plain name is what makes
+      `import hy3dshape.pipelines` resolve without upstream's `sys.path.insert`. 2.0 copies
+      `hy3dgen/__init__.py` + `hy3dgen/shapegen` and deliberately NOT `hy3dgen/texgen`,
+      `hy3dgen/rembg.py` or `hy3dgen/text2image.py` (upstream's `hy3dgen/__init__.py` is license text
+      only, so texture code and the onnxruntime route cannot load implicitly and are not carried).
+      `_install_adapters` runs after the pinned pins in `_build_environments`, verifies the member
+      contract first (`adapter_tree_incomplete`, naming every missing member), refuses code that was
+      never transferred (`adapter_not_provisioned`, naming the Repair button), an adapter with no
+      pinned repository (`adapter_unknown`), a failed copy (`adapter_install_failed`), logs
+      `adapter_code_installed` / `adapter_unpack_only`, and is idempotent through a
+      `<site-packages>/.sculptr-adapter-<code>` marker so a Repair pass never rewrites the
+      environment. hi3dgen has no verified import contract, so its archive stays unpack-only --
+      no invented import path.
+      Add-on side: `catalog.geometry_model_id(multiview)` is the single rule (extra views ->
+      `hunyuan_mv`, else `hunyuan`), `SCULPTR_OT_generate` now carries `"model_id"` in the payload
+      (the daemon already tracks it), and `ui.py` reads readiness from the catalog identity instead of
+      `_model_id_containing("Hunyuan More Views" ...)`, drawing `Geometry model: <name>` as an INFO
+      label plus a refusal hint that names the pin to install. The new UI text is UNVERIFIED live
+      (still T-026's duty).
+      Dependency reconciliation at the pinned revisions, not against a moving main branch: 2.0's
+      `setup.py` at `f8db6309` declares `transformers>=4.48.0`; 2.1's root `requirements.txt` at
+      `82920d6` ships `transformers==4.46.0` (plus the demo's server stack -- gradio/fastapi/uvicorn/
+      rembg/onnxruntime -- and heavy extras: pytorch-lightning/cupy/bpy/open3d/deepspeed/basicsr/
+      realesrgan, which are NOT provisioned); 2.0's root `requirements.txt` declares no version for
+      transformers and no Pillow line at all. The stack keeps ONE build: `transformers==4.48.0`, the
+      declared floor, because a floor is a requirement while an exact pin is only what upstream was
+      released against, and one environment cannot hold two builds; `environment_name` is unchanged by
+      the re-pin, so still one environment. Residual risk recorded, not assumed away: whether 2.1 runs
+      clean at 4.48 is for T-047g's import-time probe.
+      Not claimed: no real inference support. No GPU run, no download (sandbox DNS blocked, `os error
+      11003`), so the adapter install and the 2.1-at-4.48 import stay unverified.
+      Verification (verbatim): `python -m unittest discover -s tests -t .` -> `Ran 223 tests in 23.864s`
+      `OK` (was 200, zero failures before and after); new module alone `Ran 12 tests in 0.067s` OK;
+      backend guards alone 22 cases OK; `python -m py_compile` over the nine touched files exit 0;
+      `graphify update .` rebuilt 1500 nodes / 4120 edges / 71 communities (was 1448 / 3978 / 61).
 
 - [x] T-047c hunyuan backend reconciled against the verified upstream API -- closed 17:57
       (session 2026-11-20-b6nq), committed `f9b0f6f` (3 files: `sculptr/engine/sculptr_hunyuan_backend.py`,

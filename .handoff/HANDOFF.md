@@ -18,7 +18,63 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 17:57 -- session 2026-11-20-b6nq (T-047c CLOSED: the hunyuan geometry backend
+- **Last updated:** 2026-11-21 00:10 -- session 2026-11-20-h4jx (T-047f CLOSED at 23:58: one
+  geometry worker carries BOTH upstream implementations, selected by the catalog model identity
+  the generate command carries; full suite `Ran 223 tests in 23.864s` `OK`, exit 0).
+  Identity table `GEOMETRY_BY_MODEL` in `sculptr/engine/sculptr_hunyuan_backend.py`:
+  `hunyuan` -> `hunyuan3d-2.1` / `hy3dshape.pipelines` / `hunyuan3d-dit-v2-1` + `hunyuan3d-vae-v2-1`
+  / `model.fp16.ckpt` / `use_safetensors=False`; `hunyuan_mv` -> `hunyuan3d-2` / `hy3dgen.shapegen`
+  / `hunyuan3d-dit-v2-mv` + `hunyuan3d-vae-v2-0` / `model.fp16.safetensors` / `True`. The identity
+  is READ, never inferred (unknown/missing identity refuses by name; a complete pair for the other
+  generation on disk decides nothing), and per-identity weights name + loader flag replaced the
+  latent `CKPT_EXTENSION = "model.fp16.safetensors"`, which contradicted the catalog pin
+  `hunyuan3d-dit-v2-1/model.fp16.ckpt` and made the 2.1 route refuse a COMPLETE checkpoint.
+  Shared on one path for both generations: view resolution before Pillow, the alpha refusal
+  (upstream's auto-fix is `rembg`/onnxruntime, not a carried dependency), `_clamp_settings`,
+  progress `locating 2 / loading 20 / denoise 85 / export 95`, worker lifecycle,
+  `mesh.export(str(output))`; sampling kwargs are the intersection of both verified `__call__`
+  signatures, so one call shape drives both (2.1's extra `mask` unused; `mc_algo` unused -- 2.1
+  deprecated it). Provisioning through the SAME unified runner installer: `PROFILES["hunyuan"]
+  ["adapters"] = ("hunyuan3d-2.1", "hunyuan3d-2")` (key went plural; `hi3d` carries `("hi3dgen",)`),
+  two `kind="source_archive"` artifacts per platform (`sha256=None, size=None, verified=False` -- a
+  git archive publishes neither digest nor length, so the length must come from `announce_size`),
+  and `ADAPTERS[code]` gained `import_package` / `install` / `members` (what upstream's own
+  `__init__.py` relative-imports at that revision). `_install_adapters` in `engine/runtime_setup.py`
+  installs the pinned code into the environment's OWN `site-packages` -- after checking the member
+  contract (`adapter_tree_incomplete`, naming every missing member), refusing never-transferred code
+  (`adapter_not_provisioned`), an adapter with no pinned repository (`adapter_unknown`), a failed
+  copy (`adapter_install_failed`), marking `.sculptr-adapter-<code>` so a Repair pass never rewrites
+  the environment, and logging `adapter_code_installed` / `adapter_unpack_only`. 2.1's package is the
+  INNER `hy3dshape/hy3dshape` tree (the outer directory has no `__init__.py` at revision
+  `82920d6...`, so it is a namespace directory, not a package) installed under the plain name, which
+  is what removes upstream's `sys.path.insert` need; 2.0 copies `hy3dgen/__init__.py` + `hy3dgen/shapegen`
+  and NOT `texgen`, `rembg.py` or `text2image.py`, so texture code and the onnxruntime route stay out.
+  One environment, no second stack. Add-on side made explicit: `catalog.geometry_model_id(multiview)`
+  is the single rule, `SCULPTR_OT_generate` now carries `"model_id"`, and `ui.py` reads readiness from
+  that identity instead of `_model_id_containing("Hunyuan More Views" ...)` and draws
+  `Geometry model: <name>` -- that new label text is UNVERIFIED live (T-026's duty).
+  Dependency finding at the PINNED revisions, not main: 2.0's `setup.py` at `f8db6309...` declares
+  `transformers>=4.48.0`, 2.1's root `requirements.txt` at `82920d6...` ships the tested
+  `transformers==4.46.0` (plus demo server stack + heavy extras, unprovisioned), 2.0's
+  `requirements.txt` declares no version for transformers and no Pillow line at all; neither repo has
+  a `requirements_gpu.txt`. The stack keeps ONE build at the floor, `transformers==4.48.0` (was
+  4.46.0): a floor is a requirement, an exact pin is only what upstream was released against, and
+  one venv cannot hold two builds. `environment_name` is unchanged by the re-pin. Whether 2.1 runs
+  clean at 4.48 is T-047g's import-time probe, not assumed.
+  Not claimed: no real inference, no download (sandbox blocks DNS, `os error 11003`), so adapter
+  importability and the 2.1-at-4.48 import stay unverified.
+  Queued: T-047g health honesty (`_SUPPORT_CODE` proves only a hardcoded numpy/PIL/trimesh/hub list;
+  hi3d already over-claims `huggingface_hub`) + the 2.1-at-4.48 import proof; T-047d extension
+  re-sync + daemon restart + live journal verification, which must also settle the MOVED runner
+  transfer identity -- the new artifacts create a new durable job, the interrupted 2.59 GB of 5.26 GB
+  attempt keeps its bytes but belongs to the old identity, and provisioning re-credits from zero
+  because reuse is per state record (`runtime_setup.py:535`) plus an exact-size `.staged` file
+  (`hub.py:485`), not a promoted final file; T-047e live install + CUDA validation (network).
+  Verification (verbatim): `python -m unittest discover -s tests -t .` -> `Ran 223 tests in 23.864s`
+  `OK` exit 0; new guard module alone `Ran 12 tests in 0.067s` `OK`; `python -m py_compile` over the
+  nine touched files exit 0; `graphify update .` -> 1500 nodes / 4120 edges / 71 communities
+  (was 1448 / 3978 / 61). Committed `e002f1f` (9 files).
+- **Earlier status:** 2026-11-20 17:57 -- session 2026-11-20-b6nq (T-047c CLOSED: the hunyuan geometry backend
   reconciled against the verified upstream API, all six reds resolved, the full suite green).
   Fixture-vs-defect call: every one of the six reds was an IMPLEMENTATION defect, no fixture was weakened; the only
   fixture change added `close()` to the `_FakePIL` stand-in (documented Pillow API `Image.close`), which makes it
