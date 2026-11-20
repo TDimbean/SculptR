@@ -51,6 +51,7 @@ from ..transfers import (
     new_attempt_id,
     partial_directory,
     pinned_from_catalog,
+    scrub_persisted_authority,
     transfer_id,
 )
 from .hub import (
@@ -404,6 +405,19 @@ class EngineDaemon:
             http_timeout=self.hub.socket_timeout,
             max_downloads=MAX_CONCURRENT_DOWNLOADS,
         )
+        # A durable record an older build wrote still carries authority keys
+        # nothing reads any more. They are removed here, on the engine lock this
+        # engine already holds, so no second engine can be mid-write on them, and
+        # only the count of what left is reported: the values stay where they are
+        # until the file that held them is replaced. A record this pass cannot
+        # rewrite still reads pruned, so a fault is logged and left to the next
+        # engine rather than ending this one.
+        try:
+            scrub_persisted_authority(
+                self.models_directory, engine_lock=self._engine_lock, log=self.log
+            )
+        except (ValueError, JournalError) as error:
+            self.log.event("authority_scrub_skipped", error=str(error))
         next_heartbeat = 0.0
         next_sweep = 0.0
         try:
@@ -1853,9 +1867,13 @@ def _failure_code(error: BaseException) -> str:
     if isinstance(error, HubError):
         return "hub_error"
     if isinstance(error, ReplaceRefused):
-        # Storage trouble, and the answer differs: a file that refuses the write
-        # is not something waiting can fix, while a held handle is.
-        return "disk_write" if error.permanent else "record_locked"
+        # The swap names what the reader has to fix, so the code follows the
+        # reason: no space is not a lock, and a missing privilege is not either.
+        return {
+            "disk_full": "disk_full",
+            "permission": "disk_write",
+            "lock": "record_locked",
+        }.get(error.reason, "swap_refused")
     if isinstance(error, subprocess.SubprocessError):
         return "backend_failed"
     if isinstance(error, OSError):

@@ -354,25 +354,83 @@ _REPLACE_TRIES = max(1, int(os.environ.get("SCULPTR_REPLACE_TRIES", "12")))
 _REPLACE_BASE_WAIT = max(0.0, float(os.environ.get("SCULPTR_REPLACE_BASE_WAIT", "0.01")))
 _REPLACE_MAX_WAIT = max(0.0, float(os.environ.get("SCULPTR_REPLACE_MAX_WAIT", "0.25")))
 _REPLACE_BUDGET = max(0.0, float(os.environ.get("SCULPTR_REPLACE_BUDGET", "2.0")))
-# The rename races documented for Windows: another handle holds the name (an
-# open without `FILE_SHARE_DELETE` blocks a rename or a delete: an indexer, an
-# antivirus pass, a backup agent, the UI reading the same record), the volume is
-# momentarily unavailable, or the file is simply "in use". `replace_atomic`'s own
-# live evidence in this repo is WinError 5 on a journal rename while a reader
-# held the destination, so 5 is in the retriable shape too.
-_RETRYABLE_WINERRORS = frozenset({5, 26, 112, 1168, 1169, 1314})
+
+# `WinError` numbers, named after Microsoft's system error code tables
+# (learn.microsoft.com, System Error Codes 0-499 / 1000-1299 / 1300-1699) so the
+# classification below can be read against the documented text.
+_ERROR_NOT_SAME_DEVICE = 17  # "The system cannot move the file to a different disk drive."
+_ERROR_ALREADY_EXISTS = 183  # "Cannot create a file when that file already exists."
+_ERROR_SHARING_VIOLATION = 32  # "The process cannot access the file because it is being used by another process."
+_ERROR_LOCK_VIOLATION = 33  # "The process cannot access the file because another process has locked a portion of the file."
+_ERROR_WRITE_PROTECT = 19  # "The media is write protected."
+_ERROR_HANDLE_DISK_FULL = 39  # "The disk is full."
+_ERROR_DISK_FULL = 112  # "There is not enough space on the disk."
+_ERROR_NETWORK_ACCESS_DENIED = 65  # "Network access is denied."
+_ERROR_PRIVILEGE_NOT_HELD = 1314  # "A required privilege is not held by the client."
+# `_ERROR_ACCESS_DENIED = 5` ("Access is denied.") is declared with the process
+# liveness codes above and shared here.
+
+# Only these are retried. 32 and 33 name another process -- a handle, or a locked
+# byte range -- so another attempt is a different attempt. 5 is included only
+# because this repo's own live journal evidence is `[WinError 5] Access is
+# denied` on a journal rename whose destination was still open in another
+# handle: Python opens files without `FILE_SHARE_DELETE`, and an open that lacks
+# it blocks a rename or a delete. The documented text of 5 is ambiguous -- ACLs,
+# a read-only attribute and a handle conflict all answer it -- so the retry is
+# bounded and, when it runs out, reported as a lock the user can Retry, never
+# claimed to be a permission problem.
+_SWAP_LOCK_CONFLICT_WINERRORS = frozenset(
+    {
+        _ERROR_ACCESS_DENIED,
+        _ERROR_SHARING_VIOLATION,
+        _ERROR_LOCK_VIOLATION,
+    }
+)
+
+# Codes that name a shortage of space: waiting cannot create space, and the
+# reader has to free some, so this is a storage answer -- not a lock answer.
+_SWAP_DISK_FULL_WINERRORS = frozenset({_ERROR_DISK_FULL, _ERROR_HANDLE_DISK_FULL})
+# Codes that name a missing privilege or a medium that cannot be written: no
+# wait in this process changes permissions, and waiting would tell the reader
+# that a reader held the record, which is not what happened.
+_SWAP_PERMISSION_WINERRORS = frozenset(
+    {
+        _ERROR_PRIVILEGE_NOT_HELD,
+        _ERROR_NETWORK_ACCESS_DENIED,
+        _ERROR_WRITE_PROTECT,
+    }
+)
+# What the tables say about the codes that the first pass of this guard treated
+# as transient, so the reason can be checked against the documented text rather
+# than remembered: 26 is `ERROR_NOT_DOS_DISK` ("The specified disk or diskette
+# cannot be accessed."), 112 is `ERROR_DISK_FULL`, 1168 and 1169 are `ERROR_NOT_FOUND`
+# ("Element not found.") and `ERROR_NO_MATCH` ("There was no match for the specified
+# key in the index."), and 1314 is `ERROR_PRIVILEGE_NOT_HELD` ("A required privilege
+# is not held by the client."). None describes a handle conflict; retrying 1314 in
+# particular turned a missing privilege into a file-lock stall nothing can Retry.
+# 17 (`ERROR_NOT_SAME_DEVICE`) and 183 (`ERROR_ALREADY_EXISTS`) name conditions a
+# swap cannot satisfy either, and are neither space nor permission -- they are
+# reported as `other`.
+
+_SWAP_ADVICE = {
+    "lock": "another process held the name; Retry once it releases it",
+    "disk_full": "the volume has no space left; free space and Retry",
+    "permission": "this process may not write there; check the folder's permissions and Retry",
+    "other": "the name itself cannot carry the swap; Retry after the folder is fixed",
+}
 
 
 class ReplaceRefused(OSError):
     """The OS would not swap a finished temp file onto its name.
 
-    `permanent` answers whether retrying could ever help: False means a handle
-    or a volume was in the way and the documented budget ran out (press Retry,
-    or close the reader), True means the file itself refuses the write -- a
-    read-only attribute, an ACL denial, a name that cannot carry the swap.
-    Either way the destination is untouched: a failed swap leaves the previous
-    record exactly where it was, and the caller's own temp cleanup stays the
-    only deletion in the path.
+    `reason` is the actionable category: `lock` (a handle or a locked range of
+    another process, already retried to the documented bound), `disk_full`,
+    `permission` (a missing privilege or write-protected medium), or `other`
+    (a name that cannot carry the swap). `permanent` answers whether retrying
+    could ever help: True for every category except `lock`. Either way the
+    destination is untouched -- a failed swap leaves the previous record exactly
+    where it was, and the caller's own temp cleanup stays the only deletion in
+    the path.
     """
 
     def __init__(
@@ -383,25 +441,34 @@ class ReplaceRefused(OSError):
         tries: int,
         waited_seconds: float,
         permanent: bool,
+        reason: str,
     ) -> None:
         super().__init__(message)
         self.cause = cause
         self.tries = tries
         self.waited_seconds = waited_seconds
         self.permanent = permanent
+        self.reason = reason
         self.winerror = getattr(cause, "winerror", None)
+
+
+def _swap_reason(code: int | None, error: OSError) -> str:
+    """Which answer the reader needs: space, permission, a lock, or the name."""
+    if code in _SWAP_DISK_FULL_WINERRORS:
+        return "disk_full"
+    if code in _SWAP_PERMISSION_WINERRORS:
+        return "permission"
+    if code is None and isinstance(error, PermissionError):
+        # No `WinError` to read (a POSIX errno): EACCES/EPERM name permission.
+        return "permission"
+    if code in _SWAP_LOCK_CONFLICT_WINERRORS:
+        return "lock"
+    return "other"
 
 
 def _replace_retryable(error: OSError) -> bool:
     """Would another attempt be a different attempt, or the same refusal again?"""
-    code = getattr(error, "winerror", None)
-    if code is not None:
-        # A code that is not listed refuses the file or the name itself: an
-        # unlisted code must not buy an open-ended wait, so it is reported.
-        return code in _RETRYABLE_WINERRORS
-    # No Windows code: the refusal is a plain permission problem. Retrying it is
-    # still bounded, and the raised cause keeps the errno the reader needs.
-    return isinstance(error, PermissionError)
+    return getattr(error, "winerror", None) in _SWAP_LOCK_CONFLICT_WINERRORS
 
 
 def replace_atomic(
@@ -413,18 +480,19 @@ def replace_atomic(
 ) -> None:
     """Rename a finished temp file onto its target, tolerating Windows readers.
 
-    On Windows a rename fails with `ERROR_ACCESS_DENIED` while any other handle has
-    the destination open — even a read-only one, because Python opens files without
-    `FILE_SHARE_DELETE`. A download journal must not lose a checkpoint just because
-    the UI was reading the same record, so the rename is retried with doubling
-    backoff inside a documented count and a documented wall (`_REPLACE_TRIES`,
-    `_REPLACE_BUDGET`, overridable from the environment) and reported after that.
-    A refusal that names the file itself — a read-only attribute, an ACL, a name
-    that cannot carry the swap — raises immediately instead: waiting over it would
-    turn a permanent failure into a stall no button can fix. Either way the
-    destination is never removed, so the record already on disk survives, and the
-    raise is a `ReplaceRefused` that carries the cause, the tries spent and the
-    waiting spent.
+    On Windows a rename fails while another handle has the destination open --
+    even a read-only one, because Python opens files without `FILE_SHARE_DELETE`.
+    A download journal must not lose a checkpoint because the UI was reading the
+    same record, so the swap is retried with doubling backoff inside a documented
+    count and a documented wall (`_REPLACE_TRIES`, `_REPLACE_BUDGET`,
+    overridable from the environment) and reported after that. Only the refusals
+    that name another process waiting (`_SWAP_LOCK_CONFLICT_WINERRORS`) are
+    retried: a shortage of space, a missing privilege or a name that cannot
+    carry the swap raises on the first attempt, because waiting over those turns
+    a permanent failure into a stall no button can fix and would blame it on a
+    file lock that never existed. The destination is never removed, so the record
+    already on disk survives, and the raise is a `ReplaceRefused` that carries
+    the cause, the tries and waiting spent, and the reason the reader acts on.
     """
     attempts = _REPLACE_TRIES if tries is None else max(1, int(tries))
     wall = _REPLACE_BUDGET if budget is None else max(0.0, float(budget))
@@ -447,15 +515,18 @@ def replace_atomic(
             time.sleep(wait)
             waited += wait
     assert last is not None
-    stuck = not _replace_retryable(last)
+    code = getattr(last, "winerror", None)
+    reason = _swap_reason(code, last)
+    permanent = reason != "lock"
+    spent = "on the first attempt, without waiting" if permanent else f"after {attempt + 1} attempts and {waited:.3f}s of waiting"
     raise ReplaceRefused(
         f"Could not swap {destination!r}: {last} "
-        f"({'the file itself refuses the write' if stuck else 'held by a handle or an unavailable volume, and the budget ran out'}) "
-        f"after {attempt + 1} tries and {waited:.3f}s of waiting",
+        f"({_SWAP_ADVICE[reason]}) {spent}",
         cause=last,
         tries=attempt + 1,
         waited_seconds=waited,
-        permanent=stuck,
+        permanent=permanent,
+        reason=reason,
     ) from last
 
 

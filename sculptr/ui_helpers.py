@@ -105,6 +105,7 @@ FAILURE_MESSAGES = {
     "disk_full": "Not enough free disk space. Free space and press Resume; saved bytes stay.",
     "disk_write": "The models folder could not be written. Check it is writable and press Resume.",
     "record_locked": "A reader held the record while it was replaced. Bytes kept. Press Retry.",
+    "swap_refused": "The record could not be put in place. Its previous copy stays; press Retry.",
     "integrity_mismatch": "Saved bytes did not match the pinned checksum, so this file restarts from zero.",
     "digest_mismatch": "Saved bytes did not match the pinned checksum, so this file restarts from zero.",
     "resume_unsupported": "This server does not support partial downloads; the next attempt restarts this file from zero.",

@@ -33,11 +33,23 @@ from sculptr.process import (
     EngineLock,
     ProcessWatch,
     ReplaceRefused,
+    _ERROR_ALREADY_EXISTS,
+    _ERROR_ACCESS_DENIED,
+    _ERROR_DISK_FULL,
+    _ERROR_HANDLE_DISK_FULL,
+    _ERROR_LOCK_VIOLATION,
+    _ERROR_NETWORK_ACCESS_DENIED,
+    _ERROR_NOT_SAME_DEVICE,
+    _ERROR_PRIVILEGE_NOT_HELD,
+    _ERROR_SHARING_VIOLATION,
+    _ERROR_WRITE_PROTECT,
+    _SWAP_LOCK_CONFLICT_WINERRORS,
     process_alive,
     probe,
     replace_atomic,
     set_idle_inhibition,
 )
+from sculptr.engine.daemon import _failure_code as _daemon_failure_code
 from sculptr.transfers import JournalError, IntentJournal, transfer_id
 
 
@@ -181,11 +193,13 @@ class EngineLockTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
 
 
-def _refusal(code: int, times: int | None, real):
-    """A fake `os.replace` that refuses like a Windows handle would.
+def _refusal(code: int, times: int | None, real, description: str = "Access is denied"):
+    """A fake `os.replace` that refuses like the Windows rename would.
 
     `times=None` refuses every time; otherwise the first `times` calls refuse and
-    the next one is the real rename, which is how a transient conflict ends.
+    the next one is the real rename, which is how a transient conflict ends. The
+    message keeps the `[WinError N] text` shape CPython builds, because the UI's
+    cause reader depends on it.
     """
     state = {"calls": 0}
 
@@ -193,7 +207,7 @@ def _refusal(code: int, times: int | None, real):
         state["calls"] += 1
         if times is None or state["calls"] <= times:
             error = PermissionError(
-                f"[WinError {code}] Access is denied: {temporary!r} -> {destination!r}"
+                f"[WinError {code}] {description}: {temporary!r} -> {destination!r}"
             )
             error.winerror = code
             raise error
@@ -251,40 +265,105 @@ class SwapTests(unittest.TestCase):
             self.assertLessEqual(len(waits), process_module._REPLACE_TRIES - 1)
             self.assertIn("Access is denied", str(caught.exception), "the cause travels to the card")
 
-    def test_a_file_that_refuses_the_write_is_reported_immediately(self):
-        # A read-only attribute or an ACL denial names the file, not a handle:
-        # retrying it would only dress a permanent failure up as a stall.
+    def test_a_shortage_of_space_is_reported_as_space_not_as_a_lock(self):
+        # Microsoft's tables: 112 "There is not enough space on the disk.", 39
+        # "The disk is full." Waiting cannot create space and the reader must not
+        # be told a reader held the record.
         real = os.replace
+        cases = (
+            (_ERROR_DISK_FULL, "There is not enough space on the disk."),
+            (_ERROR_HANDLE_DISK_FULL, "The disk is full."),
+        )
         with tempfile.TemporaryDirectory() as root:
             destination = Path(root) / "record.json"
             temporary = Path(root) / "record.json.new"
-            destination.write_text("previous record", encoding="utf-8")
-            temporary.write_text("new record", encoding="utf-8")
-            for code in (17, 181, 183):
-                swap, state = _refusal(code, None, real)
+            for code, description in cases:
+                destination.write_text("previous record", encoding="utf-8")
+                temporary.write_text("new record", encoding="utf-8")
+                swap, state = _refusal(code, None, real, description)
                 waits: list[float] = []
                 with patch("sculptr.process.os.replace", new=swap), patch(
                     "sculptr.process.time.sleep", new=waits.append
                 ):
                     with self.assertRaises(ReplaceRefused) as caught:
                         replace_atomic(temporary, destination)
-                self.assertEqual(state["calls"], 1, "no retry budget spent on a stuck file")
-                self.assertEqual(waits, [], "not one second of waiting swallowed")
+                self.assertEqual(state["calls"], 1, "no retry budget spent on a shortage")
+                self.assertEqual(waits, [])
                 self.assertIs(caught.exception.permanent, True)
+                self.assertEqual(caught.exception.reason, "disk_full")
+                self.assertEqual(_daemon_failure_code(caught.exception), "disk_full")
+                message = str(caught.exception)
+                self.assertIn(f"[WinError {code}]", message)
+                self.assertIn("no space left", message)
+                self.assertNotIn("held the name", message, "not blamed on a reader")
                 self.assertEqual(destination.read_text(encoding="utf-8"), "previous record")
 
-    def test_a_refusal_that_is_not_an_os_rename_refusal_is_never_retried(self):
+    def test_a_missing_privilege_is_reported_as_a_permission_not_as_a_lock(self):
+        # Microsoft's tables: 1314 "A required privilege is not held by the
+        # client.", 65 "Network access is denied.", 19 "The media is write
+        # protected." None of them is a handle conflict, so none may wait.
+        real = os.replace
+        cases = (
+            (_ERROR_PRIVILEGE_NOT_HELD, "A required privilege is not held by the client."),
+            (_ERROR_NETWORK_ACCESS_DENIED, "Network access is denied."),
+            (_ERROR_WRITE_PROTECT, "The media is write protected."),
+        )
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / "record.json"
+            temporary = Path(root) / "record.json.new"
+            for code, description in cases:
+                destination.write_text("previous record", encoding="utf-8")
+                temporary.write_text("new record", encoding="utf-8")
+                swap, state = _refusal(code, None, real, description)
+                waits: list[float] = []
+                with patch("sculptr.process.os.replace", new=swap), patch(
+                    "sculptr.process.time.sleep", new=waits.append
+                ):
+                    with self.assertRaises(ReplaceRefused) as caught:
+                        replace_atomic(temporary, destination)
+                self.assertEqual(state["calls"], 1)
+                self.assertEqual(waits, [])
+                self.assertIs(caught.exception.permanent, True)
+                self.assertEqual(caught.exception.reason, "permission")
+                self.assertEqual(_daemon_failure_code(caught.exception), "disk_write")
+                message = str(caught.exception)
+                self.assertIn(f"[WinError {code}] {description}", message)
+                self.assertIn("permissions", message)
+                self.assertNotIn("held the name", message, "not blamed on a reader")
+                self.assertEqual(destination.read_text(encoding="utf-8"), "previous record")
+
+    def test_a_name_that_cannot_carry_the_swap_raises_on_the_first_attempt(self):
         real = os.replace
         with tempfile.TemporaryDirectory() as root:
             destination = Path(root) / "record.json"
             temporary = Path(root) / "record.json.new"
             destination.write_text("previous record", encoding="utf-8")
             temporary.write_text("new record", encoding="utf-8")
+            # 17 "The system cannot move the file to a different disk drive.",
+            # 183 "Cannot create a file when that file already exists.", 123
+            # "The filename, directory name, or volume label syntax is
+            # incorrect." None of them is space, permission or a lock.
+            for code in (_ERROR_NOT_SAME_DEVICE, _ERROR_ALREADY_EXISTS, 123):
+                swap, state = _refusal(code, None, real, "the swap cannot be satisfied")
+                waits: list[float] = []
+                with patch("sculptr.process.os.replace", new=swap), patch(
+                    "sculptr.process.time.sleep", new=waits.append
+                ):
+                    with self.assertRaises(ReplaceRefused) as caught:
+                        replace_atomic(temporary, destination)
+                self.assertEqual(state["calls"], 1)
+                self.assertEqual(waits, [])
+                self.assertIs(caught.exception.permanent, True)
+                self.assertEqual(caught.exception.reason, "other")
+                self.assertEqual(_daemon_failure_code(caught.exception), "swap_refused")
+                self.assertEqual(destination.read_text(encoding="utf-8"), "previous record")
 
             def impossible(temporary_argument, destination_argument):
-                raise NotADirectoryError(
+                error = NotADirectoryError(
                     f"[WinError 123] The name cannot hold a swap: {destination_argument!r}"
                 )
+                error.winerror = 123
+                raise error
 
             waits: list[float] = []
             with patch("sculptr.process.os.replace", new=impossible), patch(
@@ -294,14 +373,15 @@ class SwapTests(unittest.TestCase):
                     replace_atomic(temporary, destination)
             self.assertEqual(waits, [])
             self.assertIs(caught.exception.permanent, True)
+            self.assertEqual(caught.exception.reason, "other")
             self.assertEqual(destination.read_text(encoding="utf-8"), "previous record")
 
-    def test_only_the_documented_handle_conflicts_are_retried(self):
+    def test_only_the_named_lock_conflicts_are_retried(self):
         real = os.replace
         with tempfile.TemporaryDirectory() as root:
             destination = Path(root) / "record.json"
             temporary = Path(root) / "record.json.new"
-            for code in (5, 26, 112, 1168, 1169, 1314):
+            for code in sorted(_SWAP_LOCK_CONFLICT_WINERRORS):
                 destination.write_text("previous record", encoding="utf-8")
                 temporary.write_text("new record", encoding="utf-8")
                 swap, state = _refusal(code, 1, real)
@@ -314,9 +394,9 @@ class SwapTests(unittest.TestCase):
                 self.assertEqual(state["calls"], 2)
                 self.assertEqual(len(waits), 1)
 
-    def test_a_permission_refusal_without_a_windows_code_is_still_bounded(self):
-        # No code to read: the retry is allowed, but it stays inside the budget,
-        # and the raised cause keeps the errno the reader needs.
+    def test_a_refusal_without_a_windows_code_is_permission_shaped_not_retried(self):
+        # No `WinError` to read (a POSIX errno): EACCES/EPERM name permission, so
+        # the answer is the folder's permissions and the retry set stays empty.
         real = os.replace
         with tempfile.TemporaryDirectory() as root:
             destination = Path(root) / "record.json"
@@ -331,13 +411,12 @@ class SwapTests(unittest.TestCase):
             with patch("sculptr.process.os.replace", new=blind), patch(
                 "sculptr.process.time.sleep", new=waits.append
             ):
-                with patch.object(process_module, "_REPLACE_TRIES", 4), patch.object(
-                    process_module, "_REPLACE_BUDGET", 0.05
-                ):
-                    with self.assertRaises(ReplaceRefused) as caught:
-                        replace_atomic(temporary, destination)
-            self.assertEqual(len(waits), 3)
-            self.assertEqual(caught.exception.tries, 4)
+                with self.assertRaises(ReplaceRefused) as caught:
+                    replace_atomic(temporary, destination)
+            self.assertEqual(waits, [], "no waiting on a refusal that names permission")
+            self.assertEqual(caught.exception.tries, 1)
+            self.assertEqual(caught.exception.reason, "permission")
+            self.assertIs(caught.exception.permanent, True)
             self.assertEqual(destination.read_text(encoding="utf-8"), "previous record")
 
     def test_a_real_wait_actually_happens_between_refusals(self):

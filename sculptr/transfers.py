@@ -33,7 +33,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 
-from .process import replace_atomic
+from .process import EngineLock, replace_atomic
 
 SCHEMA = 1
 
@@ -57,10 +57,13 @@ RESUMABLE_STATES = frozenset({QUEUED, ACTIVE, RETRYING, WAITING, VERIFYING})
 # Authority keys an older build used to store in a transfer journal: a place a
 # runner decision was looked up in, and the acceptance that gated it. Nothing
 # reads them any more and nothing can write them, but the journals are durable,
-# so a record read back from disk still carries them. They are dropped where a
-# record is read, which means the next rewrite deletes them from the file: a
-# value only an older build could write never comes back as a control, and a
-# record whose only authority was one of these keys reads as unauthorized.
+# so two things happen to a record read back from disk: it is pruned where it is
+# read (`_authority`, a safety net for a record the migration below has not
+# reached yet), and `scrub_persisted_authority` removes them from the file
+# itself, under the engine lock, so the persisted record stops carrying a value
+# nothing can interpret. A value only an older build could write never comes
+# back as a control, and a record whose only authority was one of these keys
+# reads as unauthorized.
 DEPRECATED_AUTHORITY_KEYS = ("territory", "region", "country", "acknowledged", "declared_by")
 
 
@@ -217,6 +220,156 @@ def _read(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _scrub_record(value: Any) -> tuple[Any, int]:
+    """Copy `value` with the deprecated authority keys gone, and count them.
+
+    The count is the whole report: what left is never returned, logged or
+    compared, so a migration cannot carry a value to a new record. Every other
+    key keeps its position and its value -- offsets, checkpoints, digests,
+    notices and authorization all stay -- and a mapping that holds none of them
+    is rebuilt identical, so its file is not rewritten at all.
+    """
+    if isinstance(value, Mapping):
+        kept: dict[str, Any] = {}
+        removed = 0
+        for key, item in value.items():
+            if key in DEPRECATED_AUTHORITY_KEYS:
+                removed += 1
+                continue
+            cleaned, nested = _scrub_record(item)
+            removed += nested
+            kept[key] = cleaned
+        return kept, removed
+    if isinstance(value, list):
+        items: list[Any] = []
+        removed = 0
+        for item in value:
+            cleaned, nested = _scrub_record(item)
+            removed += nested
+            items.append(cleaned)
+        return items, removed
+    return value, 0
+
+
+def _rewrite_text(path: Path, text: str) -> None:
+    """Atomically replace one file's whole text, fsynced before the rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    temporary_path = Path(temporary)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_atomic(temporary_path, path)
+    except OSError as error:
+        raise JournalError(f"Cannot persist {path.name}: {error}") from error
+    finally:
+        try:
+            temporary_path.unlink()
+        except OSError:
+            pass
+
+
+def _scrub_json_document(path: Path) -> int:
+    """Rewrite one JSON record without the deprecated keys; report how many."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return 0
+    scrubbed, removed = _scrub_record(value)
+    if removed == 0:
+        return 0
+    _rewrite_text(
+        path,
+        json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":")) + "\n",
+    )
+    return removed
+
+
+def _scrub_log_document(path: Path) -> int:
+    """Rewrite one JSONL log without the deprecated keys; report how many.
+
+    A line that is not a JSON object -- a traceback continuation, a writer's
+    half line -- is kept exactly as it is: the migration removes keys, not prose,
+    and a line it cannot read is a line it cannot claim anything about.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    kept: list[str] = []
+    removed = 0
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        scrubbed, dropped = _scrub_record(value)
+        removed += dropped
+        kept.append(
+            json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":"))
+            if dropped
+            else line
+        )
+    if removed == 0:
+        return 0
+    _rewrite_text(path, "\n".join(kept) + ("\n" if text.endswith("\n") else ""))
+    return removed
+
+
+def scrub_persisted_authority(
+    models_root: os.PathLike[str] | str,
+    *,
+    engine_lock: EngineLock,
+    log: Any = None,
+) -> dict[str, int]:
+    """Remove the deprecated authority keys from every persisted record.
+
+    The records that are application-owned live under `<models root>/.sculptr`:
+    the intent and transfer-state journals, the job archives and their session
+    copies, the command payloads an older build queued, the runtime install
+    records, and the diagnostics logs. Payload stores and installed artifacts
+    live outside that tree and are never visited; a file that is not a document
+    (the engine lock, a heartbeat sidecar, another writer's unfinished temp) is
+    skipped by name.
+
+    The migration runs on the engine lock the caller already holds, and refuses
+    to run without one: a second engine cannot hold the same byte lock, so
+    holding it is the proof that no other process is mid-write on these files.
+    It is idempotent -- a record that no longer carries the keys is not rewritten
+    at all, so its bytes and its modification time stay -- and it reports only
+    counts: a removed value never reaches the log, the return value, or a record.
+    """
+    if not getattr(engine_lock, "acquired", False):
+        raise ValueError(
+            "scrub_persisted_authority needs the engine lock the caller already holds"
+        )
+    root = Path(models_root) / ".sculptr"
+    files = 0
+    keys = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.name.endswith(".json"):
+            removed = _scrub_json_document(path)
+        elif path.name.endswith(".log"):
+            removed = _scrub_log_document(path)
+        else:
+            continue
+        if removed:
+            files += 1
+            keys += removed
+    if keys and log is not None:
+        log.event("authority_scrubbed", files=files, keys=keys)
+    return {"files": files, "keys": keys}
 
 
 _TRANSFER_ID_RE = re.compile(r"^t-[0-9a-f]{32}$")
