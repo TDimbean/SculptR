@@ -576,16 +576,24 @@
 
 ## 2026-11-20 (session 2026-11-20-b6nq, T-047a atomic-swap retries)
 
-- Decision: the retriable set of `os.replace` refusals is `{5, 26, 112, 1168, 1169, 1314}` and everything
-  else, including an unlisted Windows code, raises on the first refusal. WHY: those codes only mean
-  "something else holds the name right now" (an open handle without `FILE_SHARE_DELETE`, the volume
-  momentarily unavailable, the file "in use"), so another attempt is a different attempt; WinError 17 is
-  a read-only attribute or an ACL denial, 181/183 a stream or handle the name cannot carry, and a typed
-  path error is a name that cannot hold a swap -- waiting over any of those dresses a permanent failure
-  up as a stall no button can fix. Unlisted codes are treated as permanent rather than being retried
-  because an unrecognised code must not buy an open-ended wait; the repo's own live evidence
-  (`[WinError 5] Access is denied` on a journal rename while a reader held the destination) is inside the
-  retriable set, which is why 5 is there despite MSDN documenting 5 as an ACL/access refusal as well.
+- Decision (AMENDED the same evening, see the section below): the retriable set of `os.replace` refusals
+  is `{5, 32, 33}` -- `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION` -- and
+  everything else, including an unlisted Windows code, raises on the first refusal. WHY: the earlier
+  set `{5, 26, 112, 1168, 1169, 1314}` was wrong against Microsoft's own tables
+  (https://learn.microsoft.com/en-us/windows/win32/os-errors/system-error-codes-from-0--499 and the
+  1000--1299 and 1300--1699 pages). 112 is `ERROR_DISK_FULL` "There is not enough space on the disk"
+  -- not a volume momentarily unavailable -- and 39 is `ERROR_HANDLE_DISK_FULL` "The disk is full";
+  1314 is `ERROR_PRIVILEGE_NOT_HELD` "A required privilege is not held by the client" -- a missing
+  privilege, never a file lock; 26 is `ERROR_NOT_DOS_DISK` "The specified disk or diskette cannot be
+  accessed"; 1168/1169 are `ERROR_NOT_FOUND`/`ERROR_NO_MATCH`, which name no waiting at all; 17 is
+  `ERROR_NOT_SAME_DEVICE` "The system cannot move the file to a different disk drive", not a read-only
+  attribute or an ACL; 181 is not a documented code (183 is `ERROR_ALREADY_EXISTS` "A file or
+  Directory with the name specified by Pathname already exists"). Waiting over a space shortage or a
+  privilege denial turns an actionable storage or permissions error into a file-lock stall no Retry
+  button can fix, so those codes raise on the first attempt with advice that names their own cause.
+  5 stays in the retried set because this repo's live evidence (`[WinError 5] Access is denied` on a
+  journal rename while a reader held the destination) is a real transient conflict, not because
+  Access is denied is necessarily a file lock.
 - Decision: the retry loop is bounded on two axes -- a try count AND a wall clock -- with doubling wait
   capped at `_REPLACE_MAX_WAIT`. WHY: a count alone lets a hostile filesystem cost every journal write
   the full budget in real seconds, and a linear `0.02 * (n+1)` sleep (what the code had) spends its
@@ -593,20 +601,23 @@
   instead. Constants read at call time (`_REPLACE_TRIES`, `_REPLACE_BASE_WAIT`, `_REPLACE_MAX_WAIT`,
   `_REPLACE_BUDGET`) so a test or an operator can retune without touching the code.
 - Decision: the failure is a typed `ReplaceRefused(OSError)` carrying `cause`, `tries`, `waited_seconds`,
-  `permanent`, `winerror`. WHY: the callers only ever caught `OSError` (transfers `_write`,
-  `protocol.atomic_write_json`, `EngineLock._record_holder`), so an OSError subclass keeps every one of
-  them working, while the `permanent` flag is the one thing a human has to decide -- "wait and Retry"
-  versus "this folder is not writable". The message embeds the untouched `[WinError N] ...` text so
-  `ui_helpers.failure_cause` can still draw the errno, and `raise ... from cause` keeps the chain.
+  `permanent`, `winerror`, and -- added with the amendment -- `reason`. WHY: the callers only ever caught
+  `OSError` (transfers `_write`, `protocol.atomic_write_json`, `EngineLock._record_holder`), so an OSError
+  subclass keeps every one of them working, while the `permanent` flag is the one thing a human has to
+  decide -- "wait and Retry" versus "this folder is not writable". The message embeds the untouched
+  `[WinError N] ...` text plus the advice for the `reason` so `ui_helpers.failure_cause` can still draw
+  the errno, and `raise ... from cause` keeps the chain.
 - Decision: atomicity was NOT changed -- one `os.replace`, no copy fallback, destination never removed.
   WHY: a copy fallback would let a half-written record become the journal, and the whole point of the
   bound is that a failed swap leaves the previous record where it was; the caller's
   `finally: temporary_path.unlink()` stays the only deletion in the path.
-- Decision: the engine maps the swap by permanence -- permanent -> `disk_write` (row already read
-  "The models folder could not be written. Check it is writable and press Resume."), transient-exhausted
-  -> `record_locked` ("A reader held the record while it was replaced. Bytes kept. Press Retry."), phase
-  `storage` for both. WHY: a single `io_error`/`engine_error` code tells the user the download stopped
-  without saying which action could work, and the two cases need different actions.
+- Decision (amended): the engine maps the swap by `ReplaceRefused.reason`, not by permanence --
+  `disk_full` -> `disk_full` (the row already reads "Not enough free disk space. Free space and press
+  Resume; saved bytes stay."), `permission` -> `disk_write` (the row already reads "The models folder
+  could not be written. Check it is writable and press Resume."), `lock` -> `record_locked`, anything
+  else -> `swap_refused`; phase `storage` for all of them. WHY: permanence conflates a space shortage
+  with a privilege denial with a held handle, and those need different actions -- free space, a
+  writable folder, or wait and Retry.
 - Decision: `EngineLock._record_holder` asks for `tries=2, budget=0.05` instead of the module defaults.
   WHY: that write is informational (the byte lock is the authority) and its `except OSError: pass` is
   deliberately swallowing, so a 2 s wall there would stall the lock-acquisition path of every engine
@@ -628,11 +639,89 @@
   unstaged when the terminal reflows it; confirm with `git diff --stat --cached` before assuming a
   file is staged -- this turn's hunyuan increment must stay unstaged and `--cached` proved it was.
 - Pointers: `process.py` `_REPLACE_TRIES`/`_REPLACE_BASE_WAIT`/`_REPLACE_MAX_WAIT`/`_REPLACE_BUDGET`,
-  `_RETRYABLE_WINERRORS`, `ReplaceRefused`, `_replace_retryable`, `replace_atomic(tries=, budget=)`;
-  `daemon._failure_code`/`_failure_phase` branches added before the generic `OSError` arm;
-  `ui_helpers.FAILURE_MESSAGES["record_locked"]`; 9 new cases in `tests/test_process.py` (`SwapTests`)
+  `ReplaceRefused`, `_replace_retryable`, `replace_atomic(tries=, budget=)`; the named codes and the
+  three reason sets are listed in the amendment section below, which also corrects the sets and wording
+  this section states; `daemon._failure_code`/`_failure_phase` branches added before the generic `OSError`
+  arm; `ui_helpers.FAILURE_MESSAGES["record_locked"]`; 9 new cases in `tests/test_process.py` (`SwapTests`)
   with the `_refusal(code, times, real)` stub factory. Suite went 174 -> 183 tests, same six hunyuan reds.
 - Untouched invariants: license authorisation keys, `LicenseAuthorizationError`, the `http_451` row,
   no geographic gating; the live models root and its journals were not written by anything this turn
   (all new tests run under `tempfile.TemporaryDirectory`).
+
+## 2026-11-20 (session 2026-11-20-b6nq, T-047a code-classification amendment + T-047b durable-record migration)
+
+- Decision: the retried `os.replace` set is exactly `{_ERROR_ACCESS_DENIED = 5, _ERROR_SHARING_VIOLATION = 32,
+  _ERROR_LOCK_VIOLATION = 33}`. WHY: checked against Microsoft's tables, and those three are the only
+  documented refusals that name another process waiting -- 32 "testlib...another process is already using
+  the same portion of the file specified in Pathname for I/O, or a service cannot maintain sharing while
+  renaming the file"; 33 "The file specified in Pathname is being modified by another process executing
+  a write or truncate operation"; 5 "Access is denied." stays because this repo's own live journal failure
+  is `[WinError 5] Access is denied` while a reader held the destination, and a bounded retry costs a
+  reader that one extra rename attempt -- it is not claimed to be a file lock.
+- Decision: nothing else is retried, and the reason decides the advice. `disk_full` = {112
+  `ERROR_DISK_FULL` "There is not enough space on the disk", 39 `ERROR_HANDLE_DISK_FULL` "The disk is
+  full"}; `permission` = {1314 `ERROR_PRIVILEGE_NOT_HELD` "A required privilege is not held by the
+  client", 65 `ERROR_NETWORK_ACCESS_DENIED`, 19 `ERROR_WRITE_PROTECT`} plus any `PermissionError` that
+  carries no Windows code; `other` = 17 `ERROR_NOT_SAME_DEVICE` "The system cannot move the file to a
+  different disk drive", 183 `ERROR_ALREADY_EXISTS`, a typed path error, any unlisted code. WHY: a space
+  shortage and a privilege denial are actionable -- free space, or a writable folder -- and waiting over
+  them would blame them on a file lock that never existed, which is a diagnostic a reader then acts on
+  wrongly. 1168 `ERROR_NOT_FOUND` "Element not found.", 1169 `ERROR_NO_MATCH`, 26 `ERROR_NOT_DOS_DISK`
+  and 181 (not a documented code at all; 183 is the real one) were never in any set. Candidates seen and
+  deliberately NOT included without concrete evidence: 1295 `ERROR_DISK_QUOTA_EXCEEDED`, 1296
+  `ERROR_CONTENT_BLOCKED`, 1175/1176/1177 `ERROR_UNABLE_TO_REMOVE_REPLACED` family, 1244
+  `ERROR_NOT_AUTHENTICATED`, 1260 `ERROR_ACCESS_DISABLED_BY_POLICY`, 311/314 disk-resource exhaustion,
+  1632 `ERROR_INSTALL_TEMP_UNWRITABLE`. Sources: learn.microsoft.com system-error-code pages for
+  0--499, 1000--1299 and 1300--1699.
+- Decision: numeric literals are gone -- every code is a named constant next to the set it belongs to,
+  and `_SWAP_ADVICE` carries one sentence per reason that the UI can draw.
+- Decision: T-047b scrubs the whole `<models root>/.sculptr` record tree, and the file NAME decides
+  whether a file is a record: `*.json` is one document, `*.log` is one JSON object a line, anything
+  else is skipped. WHY: every record kind an older build owned -- intent and state journals, job
+  archives and their session copies, queued command payloads, install records, diagnostics logs --
+  lives under that tree, while payload stores (`<models>/<id>.partial`), installed artifacts, the
+  engine lock and a sidecar do not, and an interrupted writer's temp is named `.{name}.{random}`, so
+  it is not a document either. The whole-tree walk is also what makes the pass independent of which
+  writer owns which file.
+- Decision: the scrub takes the `EngineLock` the caller already holds and refuses an unacquired one.
+  WHY: a second engine cannot hold the same byte lock, so holding it is the proof that no other
+  process is mid-write on these records; re-acquiring it here would open a second handle whose release
+  would be the only thing keeping the engine's own lock honest.
+- Decision: the report is counts only -- `authority_scrubbed files=<n> keys=<m>`, and the return value
+  is `{"files": n, "keys": m}`. WHY: a migration that named a removed value would put a place, an
+  acceptance or a declaration back on disk in a new record and in the diagnostics; counts are enough
+  to tell an operator that the pass did anything.
+- Decision: read-time `_authority()` pruning stays a second layer rather than being replaced. WHY: the
+  migration runs where an engine can hold the lock; a record that no engine has migrated yet (a fresh
+  install, or a pass that skipped a file) must still read pruned, and a layer that only exists on
+  writes would leave such a record able to name an authority again.
+- Decision: the pass runs once per engine start, in `daemon.run()` after the `engine_start` event, and
+  a fault there is logged as `authority_scrub_skipped` rather than ending the engine. WHY: the engine
+  is the only writer that can hold the engine lock, the walk is a dozen small files, and a record this
+  pass cannot rewrite still reads pruned, so a journal fault here must not end an engine that could
+  otherwise resume the transfers it owns.
+- Gotcha: `EngineLock.acquire()` rewrites `engine.lock` and writes `engine.lock.pid`, so any test that
+  compares file snapshots must exclude names ending `.lock`/`.pid` or it will see the lock itself as a
+  record change.
+- Verification: `python -m compileall -q sculptr tests` exit 0; `tests/test_process.py` `Ran 23 tests in
+  0.422s` OK after the amendment; full suite `Ran 184 tests in 23.239s` `FAILED (failures=1, errors=5)`
+  (the same six hunyuan reds, zero new) for the amendment alone; after T-047b, `tests/test_journal_migration.py`
+  `Ran 16 tests in 0.826s` OK and the full suite `Ran 200 tests in 22.677s` `FAILED (failures=1, errors=5)`.
+  Code commit `58a1062` covers both; this turn's handoff docs are committed with it. `graphify update .` after the edits
+  rebuilt 1445 nodes / 3975 edges / 61 communities (the previous run was 1388 / 3815 / 67).
+- Pointers: `transfers.scrub_persisted_authority(models_root, engine_lock=, log=)`, `_scrub_record`,
+  `_rewrite_text` (mkstemp + fsync + `replace_atomic`), `_scrub_json_document`, `_scrub_log_document`;
+  the call in `daemon.run()`; `tests/test_journal_migration.py` with 16 cases driving a seeded
+  `.sculptr` tree. `process.py` now names `_ERROR_ACCESS_DENIED`, `_ERROR_SHARING_VIOLATION`,
+  `_ERROR_LOCK_VIOLATION`, `_ERROR_DISK_FULL`, `_ERROR_HANDLE_DISK_FULL`, `_ERROR_PRIVILEGE_NOT_HELD`,
+  `_ERROR_NETWORK_ACCESS_DENIED`, `_ERROR_WRITE_PROTECT`, `_ERROR_NOT_SAME_DEVICE`, `_ERROR_ALREADY_EXISTS`,
+  `_SWAP_LOCK_CONFLICT_WINERRORS`, `_SWAP_DISK_FULL_WINERRORS`, `_SWAP_PERMISSION_WINERRORS`, `_SWAP_ADVICE`,
+  `_swap_reason`; `ui_helpers` gained `swap_refused` (75 chars) next to `record_locked`.
+- Untouched invariants: model-level `license_required`/`license_authorized`, `LicenseAuthorizationError`,
+  `hub._RemoteFile.license_required`, the `license_authorized` command field, `FailureNoticeTests` and the
+  `http_451` row all survive a migration (pinned by name in the new module); no geographic or policy
+  gating was reintroduced; notices stay passive; the ~+319/-188 hunyuan increment stayed unstaged
+  (`sculptr/engine/sculptr_hunyuan_backend.py`, `tests/test_hunyuan_geometry_backend.py`).
+- Open question, not acted on: should the UI layer (bridge snapshot) also run the pass when no engine
+  is alive, or does the engine-start pass plus read-time pruning cover every case a user can reach?
 

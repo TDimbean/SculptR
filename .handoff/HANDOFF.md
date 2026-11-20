@@ -18,11 +18,51 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 15:49 -- session 2026-11-20-b6nq (T-047a atomic-swap retries: `process.replace_atomic`
-  now retries only the Windows codes that mean something else holds the name `{5, 26, 112, 1168, 1169, 1314}` with
+- **Last updated:** 2026-11-20 16:58 -- session 2026-11-20-b6nq (T-047a corrective amendment + T-047b durable-record migration.
+  Amendment: the Windows swap classification was wrong and is now verified against Microsoft's own tables
+  (learn.microsoft.com system-error-code pages for 0--499, 1000--1299 and 1300--1699). The only retried refusals are
+  `{5 ERROR_ACCESS_DENIED "Access is denied.", 32 ERROR_SHARING_VIOLATION "another process is already using the same
+  portion of the file ... or a service cannot maintain sharing while renaming the file", 33 ERROR_LOCK_VIOLATION
+  "The file specified in Pathname is being modified by another process executing a write or truncate operation"}`;
+  5 is retried because this repo's live evidence (`63bb0458bb754ae6a13296e46252b700.json`, `[WinError 5] Access is
+  denied` on a journal rename while a reader held the destination) is a real transient conflict, not because Access
+  denied is necessarily a file lock. Everything else raises on the first refusal with advice that names its own cause:
+  112 `ERROR_DISK_FULL` "There is not enough space on the disk" + 39 `ERROR_HANDLE_DISK_FULL` "The disk is full" ->
+  `reason="disk_full"` -> the existing `disk_full` row; 1314 `ERROR_PRIVILEGE_NOT_HELD` "A required privilege is not
+  held by the client" + 65 `ERROR_NETWORK_ACCESS_DENIED` + 19 `ERROR_WRITE_PROTECT` (plus a `PermissionError` with no
+  Windows code) -> `reason="permission"` -> the existing `disk_write` row; 17 `ERROR_NOT_SAME_DEVICE` "The system
+  cannot move the file to a different disk drive" (it was never a read-only attribute or ACL), 183 `ERROR_ALREADY_EXISTS`,
+  1168 `ERROR_NOT_FOUND` "Element not found.", 1169 `ERROR_NO_MATCH`, 26 `ERROR_NOT_DOS_DISK`, any unlisted code ->
+  `reason="other"` -> new row `swap_refused` (75 chars); 181 is not a documented code at all. Every code is a named
+  constant, `_SWAP_ADVICE` carries one actionable sentence per reason, and `_failure_code` maps the reason rather than
+  permanence. The retry budget, the doubling backoff and the atomicity (one `os.replace`, destination never removed)
+  are unchanged. T-047b: `transfers.scrub_persisted_authority(models_root, engine_lock=, log=)` removes
+  `DEPRECATED_AUTHORITY_KEYS` from every persisted application-owned record under `<models root>/.sculptr` -- intent
+  and state journals, job archives and their session copies, queued command payloads, install records, and the
+  diagnostics `*.log` (one JSON object a line) -- under the engine lock the caller already holds (it refuses an
+  unacquired lock, because a second engine cannot hold that byte lock), rewriting via mkstemp + fsync +
+  `replace_atomic`; it reports only counts (`authority_scrubbed files=N keys=M`, never a value), is idempotent (a
+  record that carries nothing is not rewritten, so bytes and stamps stay), skips non-documents (the engine lock, its
+  `.pid` sidecar, an interrupted writer's `.{name}.{random}` temp, a binary, unparseable JSON), leaves artifacts and
+  payload stores outside the tree alone, and keeps offsets, checkpoints, digests, the pinned manifest, notices and the
+  model-level `license_required`/`license_authorized` access controls. It runs once per engine start in `daemon.run()`
+  after the `engine_start` event, and a fault there is logged `authority_scrub_skipped` rather than ending the engine
+  (read-time `_authority()` pruning stays as the second layer). Verification: `compileall` exit 0; `tests/test_process.py`
+  `Ran 23 tests in 0.422s` OK; new `tests/test_journal_migration.py` `Ran 16 tests in 0.826s` OK; full suite `Ran 200
+  tests in 22.677s`, `FAILED (failures=1, errors=5)` = the same six pre-existing hunyuan reds, zero newly introduced;
+  committed `58a1062` (6 files) plus this handoff; the unstaged hunyuan increment left untouched.
+  Next exact step: `graphify update .` already re-run after these edits (graph now 1445 nodes / 3975 edges / 61
+  communities, was 1388 / 3815 / 67), then
+  T-047c hunyuan reconciliation against the verified upstream API (its tests must stay), T-047d re-sync the installed
+  Blender extension, T-047e live runner install + CUDA (blocked until the network works); this turn's handoff docs
+  committed with the code)
+- **Earlier status 15:49 (b6nq):** T-047a atomic-swap retries: `process.replace_atomic`
+  now retries only the Windows codes that name another process holding the name (the set was corrected the same
+  evening to `{5, 32, 33}`, see the status above) with
   doubling wait capped at 0.25 s, bounded on BOTH a try count (12) and a wall (2.0 s), env knobs
-  `SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`; a refusal that names the file itself (WinError 17 read-only/ACL,
-  181/183, a typed path error, any unlisted code) raises on the FIRST refusal -- nothing permanent is swallowed;
+  `SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`; a refusal that names the file itself (a space shortage, a
+  missing privilege, a name that cannot carry the swap, any unlisted code) raises on the FIRST refusal -- nothing
+  permanent is swallowed;
   still exactly one `os.replace`, no copy fallback, the destination is never removed so the record on disk survives;
   new `ReplaceRefused(OSError)` carries `cause`/`tries`/`waited_seconds`/`permanent` and embeds the original
   `[WinError N]` text; daemon maps permanent -> `disk_write`, transient-exhausted -> new `record_locked` UI row,
@@ -31,7 +71,7 @@
   `compileall` exit 0; suite `Ran 183 tests in 21.833s`, `FAILED (failures=1, errors=5)` = the same six pre-existing
   hunyuan reds, zero newly introduced; graphify rebuilt 1388 nodes / 3815 edges / 67 communities; committed `7a59da8`
   (4 files) plus this handoff; the unstaged hunyuan increment left untouched as required.
-  Next exact step: T-047b -- physically remove the deprecated territory/country/region/declaration keys from the
+  Next exact step: T-047b -- physically remove the deprecated authority keys from the
   on-disk journals (`DEPRECATED_AUTHORITY_KEYS` at `transfers.py:64`), load-time `_authority()` pruning alone is not
   enough, unrelated state and downloaded artifacts must survive)
 - **Earlier status 15:12 (b6nq):** T-047 runner recovery -- the daemon resume sweep now routes `RUNNER_MODEL_ID` to
@@ -52,28 +92,62 @@
   21.9 s; `compileall` exit 0; graphify updated; committed with this handoff
 - **Earlier status 11:20 (t4r2):** T-044 done: compatible stacks share ONE environment, committed
   `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0; `graphify update .` rebuilt 1252 nodes
+- **T-047a code-classification amendment + T-047b durable-record migration (b6nq, 16:24-16:58):** the amendment first.
+  The retry set the previous bullet wrote was checked against Microsoft's system-error-code tables
+  (learn.microsoft.com, the 0--499, 1000--1299 and 1300--1699 pages) and is wrong; verified wording: 32
+  `ERROR_SHARING_VIOLATION` "another process is already using the same portion of the file specified in Pathname for
+  I/O, or a service cannot maintain sharing while renaming the file"; 33 `ERROR_LOCK_VIOLATION` "The file specified in
+  Pathname is being modified by another process executing a write or truncate operation"; 5 `ERROR_ACCESS_DENIED`
+  "Access is denied."; 17 `ERROR_NOT_SAME_DEVICE` "The system cannot move the file to a different disk drive" (it never
+  named a read-only attribute or an ACL); 112 `ERROR_DISK_FULL` "There is not enough space on the disk"; 39
+  `ERROR_HANDLE_DISK_FULL` "The disk is full"; 1314 `ERROR_PRIVILEGE_NOT_HELD` "A required privilege is not held by the
+  client"; 1168 `ERROR_NOT_FOUND` "Element not found."; 1169 `ERROR_NO_MATCH`; 26 `ERROR_NOT_DOS_DISK` "The specified
+  disk or diskette cannot be accessed"; 183 `ERROR_ALREADY_EXISTS`; 181 has no entry at all. The conservative retried
+  set is therefore `{5, 32, 33}` -- 5 because the repo's own live journal failure is a real transient conflict, not
+  because Access denied names a lock -- and a shortage of space or a missing privilege now raises on the first attempt
+  with advice that names its own cause, so it is an actionable storage or permissions error rather than a file-lock
+  diagnostic. Every code is a named constant, `_SWAP_ADVICE` carries the per-reason sentence, `ReplaceRefused` gained
+  `reason`, and `_failure_code` maps the reason; the tests for the old "stuck codes" case were replaced by a disk-space
+  case and a privilege case, plus a `PermissionError` with no Windows code and an impossible name. The retry budget, the
+  doubling backoff, the single `os.replace` and the never-removed destination are untouched.
+  T-047b then landed the physical pass: `transfers.scrub_persisted_authority(models_root, engine_lock=, log=)` walks
+  `<models root>/.sculptr`, rewrites any `*.json` record and any `*.log` JSONL line that carries a
+  `DEPRECATED_AUTHORITY_KEYS` key through mkstemp + fsync + `replace_atomic`, refuses to run without an acquired
+  `EngineLock`, and reports only counts; `daemon.run()` runs it once per engine start after the `engine_start` event, and
+  a fault there logs `authority_scrub_skipped`. Verified: `compileall` exit 0; `tests/test_process.py` `Ran 23 tests in
+  0.422s` OK; `tests/test_journal_migration.py` `Ran 16 tests in 0.826s` OK; full suite `Ran 200 tests in 22.677s`,
+  `FAILED (failures=1, errors=5)` = the same six pre-existing hunyuan reds, zero newly introduced. Committed `58a1062`
+  (6 files) plus this handoff; the hunyuan increment stayed unstaged.
 - **T-047a atomic-swap retries (b6nq, 15:26-15:49):** the journal layer got its own bound. `process.replace_atomic`
   before: `except PermissionError` retried ALL of them 10 times with linear `0.02 * (n+1)` sleep (1.1 s burned) and
   a non-permission `OSError` escaped unclassified -- a read-only attribute or ACL denial therefore looked like an
   unbounded stall, and no caller could separate "a reader held it, and waiting might work" from "this file refuses
   writes, and no button fixes that". After: `_replace_retryable` reads `winerror` and retries only
-  `{5, 26, 112, 1168, 1169, 1314}` -- the codes that mean another handle holds the name, the volume is momentarily
-  unavailable, or the file is "in use" (WinError 5 is in that set because this repo's own archive evidence is
+  `{5, 32, 33}` (the set as written that afternoon -- `{5, 26, 112, 1168, 1169, 1314}` -- was corrected hours
+  later the same day, see the amendment bullet below; 26 is `ERROR_NOT_DOS_DISK`, 112 `ERROR_DISK_FULL`,
+  1168 `ERROR_NOT_FOUND`, 1169 `ERROR_NO_MATCH`, 1314 `ERROR_PRIVILEGE_NOT_HELD`, and none of them names
+  waiting) -- the codes that name another process holding the name (32 "another process is already using the same
+  portion of the file ... or a service cannot maintain sharing while renaming the file", 33 "The file specified in
+  Pathname is being modified by another process executing a write or truncate operation"), and 5 because this repo's
+  own archive evidence is
   `[WinError 5] Access is denied` on a journal rename while a reader held the destination; Python opens without
   `FILE_SHARE_DELETE`, which is what makes a read-only open block a rename at all) -- waits double to a 0.25 s cap
   and stop at 12 tries OR a 2.0 s wall, whichever comes first, all four knobs env-overridable
   (`SCULPTR_REPLACE_TRIES|BASE_WAIT|MAX_WAIT|BUDGET`, read at call time so a test or an operator can retune without
-  a rebuild). A refusal that names the file itself (17, 181/183, a typed path error such as `NotADirectoryError`, any
-  unlisted code) breaks on the first attempt: `tries == 1`, zero sleeps, `permanent is True`. The raise is
+  a rebuild). A refusal that names the file itself, the volume or a privilege (as corrected: a space shortage, a
+  missing privilege, a typed path error such as `NotADirectoryError`, any unlisted code) breaks on the first attempt:
+  `tries == 1`, zero sleeps, `permanent is True`. The raise is
   `ReplaceRefused(OSError)` -- an `OSError`, so every existing `except OSError` in `transfers._write`,
   `protocol.atomic_write_json` and `EngineLock._record_holder` still works -- carrying `cause`, `tries`,
-  `waited_seconds`, `permanent`, `winerror`, `__cause__` set, and a message that embeds the untouched
-  `[WinError N] ...` text so `ui_helpers.failure_cause` still draws the errno on the card. Atomicity and existing
-  data: still exactly one `os.replace` (never a copy fallback), the destination is never removed on failure, and the
-  caller's `finally: temporary_path.unlink()` stays the only deletion. Reporting: `daemon._failure_code` maps
-  permanent -> `disk_write` (row already said "The models folder could not be written. Check it is writable and press
-  Resume."), transient-exhausted -> new code `record_locked` with the row "A reader held the record while it was
-  replaced. Bytes kept. Press Retry."; `_failure_phase` -> `storage` for both. `CheckpointError(TransferPaused)` in
+  `waited_seconds`, `permanent`, `winerror`, `reason` (added with the correction), `__cause__` set, and a message that
+  embeds the untouched `[WinError N] ...` text so `ui_helpers.failure_cause` still draws the errno on the card. Atomicity
+  and existing data: still exactly one `os.replace` (never a copy fallback), the destination is never removed on failure,
+  and the caller's `finally: temporary_path.unlink()` stays the only deletion. Reporting: `daemon._failure_code` now
+  follows `ReplaceRefused.reason` -- `disk_full` -> the existing `disk_full` row, `permission` -> the existing
+  `disk_write` row (it already said "The models folder could not be written. Check it is writable and press Resume."),
+  `lock` -> `record_locked` ("A reader held the record while it was replaced. Bytes kept. Press Retry."), anything else
+  -> the new `swap_refused` row ("The record could not be put in place. Its previous copy stays; press Retry.", 75
+  chars); `_failure_phase` -> `storage` for all of them. `CheckpointError(TransferPaused)` in
   `hub._commit` already unwinds a journal-write failure like a pause with committed bytes kept, so nothing new was
   needed on the download side. `EngineLock._record_holder` (the informational pid sidecar, deliberately swallowed) now
   asks `tries=2, budget=0.05` so a hostile filesystem cannot cost the lock path the full swap budget. Nine behavioural
