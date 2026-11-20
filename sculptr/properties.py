@@ -24,7 +24,9 @@ class SculptRPreferences(bpy.types.AddonPreferences):
         layout = self.layout
         layout.prop(self, "models_directory")
         notice = layout.box()
-        notice.label(text="Review Hunyuan license before download", icon="INFO")
+        # Passive attribution, nothing else: these rows state whose artifacts the
+        # hub fetches. They authorize no action, and no gate reads them.
+        notice.label(text="Hunyuan model license notice", icon="INFO")
         notice.label(text="This extension is only a hub for you to download and launch the models.")
         notice.label(text="License for their use can only be granted by Tencent")
         notice.label(text=f"Hunyuan 3D 2.1: {HUNYUAN_LICENSE_URL}")
@@ -84,14 +86,12 @@ class SculptRSettings(bpy.types.PropertyGroup):
         default="2048",
     )
     seed: IntProperty(name="Seed", default=0, min=0, max=2_147_483_647)
-    # The one licensing fact is the user's own acceptance: nothing here looks a
-    # location up or infers one, and the engine re-reads it on every runner
-    # action, so the UI only states intent.
-    runner_terms_acknowledged: BoolProperty(
-        name="Accept License Terms",
-        description="Declare that you accept the runner license terms before installing",
-        default=False,
-    )
+    # No licensing intent lives in this scene group: an older build carried a
+    # terms flag that every runner action read and that the Runner card drew as
+    # an accept switch. It is gone with that row -- nothing reads it, so a scene
+    # or .blend that saved the flag revives no control, and the deprecated
+    # journal keys an older build wrote are dropped where a transfer record is
+    # read (transfers.DEPRECATED_AUTHORITY_KEYS).
     # One hidden job id, same plumbing as the other job ids: the Runner card
     # reads the running provisioning job back from the snapshot, not a journal.
     runner_job_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})

@@ -148,13 +148,13 @@ def validate_command(command: dict[str, Any], expected_session: str) -> dict[str
 
 
 def _validate_runner(command: dict[str, Any], action: str) -> None:
-    """Type the runner payload so the notice gate reads an acceptance, not an absence.
+    """Type the runner payload: which workers this action covers, nothing else.
 
-    Absent is not the same as declined: a payload with no acknowledgement is
-    refused here instead of defaulted, because defaulting an acceptance would
-    silently decide a licensing question for the user. Nothing here carries a
-    place -- the runner's decision needs none -- so the payload states only
-    which workers the action covers and whether the notices were accepted.
+    A runner action states the transaction it owns -- the workers it provisions
+    -- and that is the whole policy: no acceptance, no place, no notice verdict
+    travels on the wire. A payload that carries an older build's keys (an
+    acceptance, a place, who declared it) is typed here and ignored downstream,
+    so reviving an old command cannot bring back an older decision.
     """
     payload = command.get("payload")
     if not isinstance(payload, dict):
@@ -166,8 +166,6 @@ def _validate_runner(command: dict[str, Any], action: str) -> None:
         raise CommandError("payload.profiles must be strings")
     if action in {"runtime_install", "runtime_repair", "runtime_update"} and not profiles:
         raise CommandError("Runner provisioning requires at least one worker profile")
-    if not isinstance(payload.get("acknowledged"), bool):
-        raise CommandError("payload must state the acknowledgement as a boolean")
 
 
 def _validate_inference(command: dict[str, Any], action: str) -> None:

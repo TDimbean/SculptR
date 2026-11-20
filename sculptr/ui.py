@@ -19,7 +19,9 @@ from .ui_helpers import (
     STATE_LABELS,
     attempt_count,
     clamp_progress,
+    failure_cause,
     failure_message,
+    failure_stage,
     find_job,
     find_model_state,
     format_bytes,
@@ -340,18 +342,14 @@ def _draw_runner_card(layout, context):
     """
     settings = context.scene.sculptr
     models_root = get_models_directory(context)
-    acknowledged = bool(settings.runner_terms_acknowledged)
 
     box = layout.box()
     header = box.row()
     header.label(text="Runner")
-    # The acceptance the install button sends is stated on the card itself: the
-    # engine re-checks it, so these rows show which statement the next click
-    # carries instead of hiding it inside the operator.
-    declaration = box.row(align=True)
-    declaration.prop(
-        settings, "runner_terms_acknowledged", text="Accept terms", toggle=True
-    )
+    # One transaction owns everything on this card: install, resume, retry,
+    # repair, update, uninstall. Nothing here waits for a statement from the
+    # user -- upstream attribution stays in the License section as passive
+    # text, and no row on this card gates, blocks, or authorizes an action.
 
     job = _runner_job(settings)
     status = normalize_status(job.get("status")) if job else ""
@@ -422,25 +420,37 @@ def _draw_runner_card(layout, context):
                 read_field(job, "detail", read_field(job, "error", "")),
             )
         )
+        # The engine's own words, read twice: the error it actually hit and the
+        # stage it stopped at. A generic sentence alone hides the failure the
+        # reader needs in order to press the right button, and the map text is
+        # used only when the journal carried no detail at all.
+        cause = failure_cause(detail) or failure_message(error_code, detail)
+        stage = failure_stage(detail, read_field(job, "phase", ""))
         reason_row = box.row()
         reason_row.alert = True
-        # The reason line must be actionable: plain-language text for the
-        # engine's failure code, never a bare internal code name.
         reason_row.label(
-            text=failure_message(error_code, detail)
-            or detail
-            or "The runner job failed without a recorded reason.",
+            text=cause or "The runner job failed without a recorded reason.",
             icon="ERROR",
         )
-        # Diagnostics are one click away, not on the always-visible surface: a
-        # log dump on the panel would push everything below the card down.
+        stage_row = box.row()
+        stage_row.alert = True
+        stage_row.label(
+            text=stage or "Stage: the job failed before naming one.",
+            icon="INFO",
+        )
+        # What to press and where the evidence is: one row, so the reader is not
+        # left hunting for the log the button below opens.
+        hint_row = box.row()
+        hint_row.label(
+            text="Saved bytes stay. Retry, then Repair; engine.log holds detail.",
+            icon="INFO",
+        )
         box.operator(
             "sculptr.open_diagnostics", text="Diagnostics", icon="FILE_FOLDER"
         )
         return
 
-    view = runner_view(models_root, acknowledged)
-    profiles_view = read_field(view, "profiles", {}) or {}
+    view = runner_view(models_root)
     # Availability is decided against the host the panel runs on, the same key
     # the engine derives for provisioning; a persisted state may predate this
     # host, so the estimate must not inherit the state's platform word.
@@ -458,8 +468,7 @@ def _draw_runner_card(layout, context):
                 icon="ERROR",
             )
         else:
-            estimate = runner_estimate(host_platform, acknowledged)
-            blocked = tuple(read_field(estimate, "blocked_profiles", ()) or ())
+            estimate = runner_estimate(host_platform)
             unknown = int(read_field(estimate, "unknown_sizes", 0) or 0)
             text = (
                 f"Install estimate: {format_bytes(estimate.get('network_bytes', 0))} "
@@ -467,11 +476,6 @@ def _draw_runner_card(layout, context):
             )
             if unknown:
                 text += f"; {unknown} transfers with no announced size"
-            if blocked:
-                text += (
-                    f"; {len(blocked)} of {len(profiles_view)} profiles blocked "
-                    "until you accept the license terms"
-                )
             # Only size-pinned artifacts count in the number; unannounced
             # transfers are counted separately, never invented into the total.
             estimate_row.label(text=text, icon="INFO")
@@ -749,7 +753,11 @@ class SCULPTR_PT_license(_SculptRChildPanel, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Review Hunyuan license", icon="INFO")
+        # Passive attribution: the notice states whose artifacts these models
+        # are. Nothing here gates, blocks, or waits for a statement, and no card
+        # reads these rows -- install, repair, recover, and download actions all
+        # work the same whether or not anyone has read them.
+        layout.label(text="Hunyuan model license notice", icon="INFO")
         layout.label(text="This extension is only a hub for you to download and launch the models.")
         layout.label(text="License for their use can only be granted by Tencent")
         layout.label(text=f"Hunyuan 3D 2.1: {HUNYUAN_LICENSE_URL}")

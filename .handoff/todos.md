@@ -387,3 +387,53 @@ EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries
         checkpoint fetch, mesh export. Next increment (exact): provision the adapter's import path
         -- add `hunyuan3d-2` source-archive artifacts to both hunyuan platforms and record ONE
         decision (site-packages unpack vs `adapters/<name>` + backend resolution) in memory.md.
+- [x] T-046 territory / region / accept-terms removal, then separate runtime diagnosis (session
+        2026-11-20-w9zt, 13:55-14:20): runner-level policy deleted across the live path -- the drawn
+        "Accept terms" row and the settings flag in `properties.py`/`ui.py`, the operator declaration
+        in `operators.py` (`_runner_declaration()` now takes no settings), the bridge payload
+        narrowing, `protocol._validate_runner` (no `acknowledged` type check), `engine/runtime_setup.py`
+        provisioning (no `denied`, no `RuntimeGateError`, notices recorded as information only),
+        `engine/daemon.py` (gate branch gone), `runtime.py` (`license_gate(rule, ack)` ->
+        `license_notice(rule)`, keys subset of `{license, license_url, code_url, note}`, no
+        `allowed`/`reason`/`message`; `estimate`/`eligible_profiles`/`status` carry no verdict).
+        Model-level hub invariant (`license_required`/`license_authorized`, `LicenseAuthorizationError`,
+        `http_451`) kept inert and untouched -- out of scope. Migration: `transfers.DEPRECATED_AUTHORITY_KEYS
+        = ("territory","region","country","acknowledged","declared_by")` + `_authority()` applied at
+        `IntentJournal.load`, `TransferStateJournal.load`, `begin()`, `request_pinned()`, so journals an
+        older build wrote (`"territory":"united-states"`) read back pruned and no control revives.
+        Guard swapped: `tests/test_runtime_license_gate.py` deleted (subject gone), `tests/test_runner_no_gating.py`
+        (13 cases) landed, `tests/test_ui_runner_failure_text.py` (14 cases) pins the live failure rows against
+        both archived messages (`ui_helpers._CAUSE_WHOLE_MAX_CHARS` = 70 keeps a short self-named refusal whole)
+        -- the no-gating guard covers a live-module name scan, AST no `toggle=True` in `_draw_runner_card`, view arity,
+        verdict-free notice, legacy payload accepted-and-ignored, journal keys pruned while
+        `license_authorized` survives, adapter code never a downloaded artifact. Failure text made
+        technical: `ui_helpers.failure_cause`/`failure_stage` + three explicit rows (cause / stage /
+        hint) + Diagnostics button to the folder with `engine.log`, `bridge.log`, job archives.
+        Verified: `compileall` exit 0; suite `Ran 163 tests in 21.903s`, `FAILED (failures=1, errors=5)`
+        -- the six reds are ALL pre-existing in the uncommitted hunyuan increment
+        (`tests/test_hunyuan_geometry_backend.py`: 5 ERROR + 1 FAIL `test_half_installed_checkpoint_refused`),
+        reported not fixed; this increment's own guards green. Live cause of the stale UI: the installed
+        extension was already byte-equal to the repo and contained no `territor`, so the Territory dropdown
+        was a stale in-memory registration in the un-reloaded session (module still in `sys.modules`,
+        `__pycache__` under both copies); "Accept terms" and the License section were real registered
+        code. Installed tree re-synced from the repo (22 files hash-equal) with both `__pycache__` trees
+        cleared. Live Blender 5.2 lifecycle proven (`blender -b --python unsloth-tmp/live_gating_probe.py`,
+        plus `legacy_blend_writer.py` -> `legacy_build.blend` loaded back): 19 settings properties, none
+        of the removed controls, no revived value from a legacy `.blend`, same 19 after a
+        unregister/register cycle, Models tab draws Folder / Models / License (License passive), 19
+        operators registered with `runtime_action` + `initialize_engine` + `recover_engine` +
+        `open_diagnostics` and the install/cancel/resume/repair/update/uninstall/status/health enum intact.
+        Runtime failure diagnosed, NOT fixed: (1) live loop -- twelve `resume-*.json` archives 30 s apart,
+        `model_id=runner` `action=download_model` `phase=error` `error_code=engine_error`
+        `Unknown model: runner`, engine.log pairs `transfer_resume transfer=t-bcf089e... model_id=runner
+        from_state=active completed_bytes=2596950983 total_bytes=5263473541` with
+        `job_failed ... ValueError: Unknown model: runner`; the daemon's transfer-resume sweep
+        (`engine/daemon.py` ~line 605) re-enqueues the runner provisioning transfer as `download_model`,
+        which `catalog.get_model` cannot resolve. (2) older 2026-11-15 archive `63bb0458...json`:
+        `Download failed for hunyuan3d-dit-v2-1/model.fp16.ckpt after 6 attempts: [WinError 5] Access is
+        denied` on the `...states\*.json` rename -- `transfers._write` via `process.replace_atomic`.
+        Both pre-existing, neither caused by this increment. Exact next step: route a transfer whose
+        `model_id` is `RUNNER_MODEL_ID` to the runner channel (`_runtime`, `runtime_repair`/`runtime_install`)
+        in that sweep, then raise the `replace_atomic` retry budget or share the handle. Docs synced:
+        README-2.md notices paragraph rewritten from "Until you accept, the workers stay blocked" to the
+        passive-notice wording that matches the live card.

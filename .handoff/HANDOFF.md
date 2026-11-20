@@ -18,11 +18,48 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 12:32 -- session 2026-11-20-k3f7 (T-045 objective 4 increment 1:
-  standalone Hunyuan3D 2.0 geometry backend + 11-case guard landed; suite Ran 143, 0 failed,
-  21.9 s; `compileall` exit 0; graphify updated; committed with this handoff)
+- **Last updated:** 2026-11-20 14:32 -- session 2026-11-20-w9zt (T-046: territory / region / accept-terms /
+  notice-gate removed across the live path + journal migration + live Blender 5.2 lifecycle proven +
+  both runtime causes diagnosed; suite `Ran 163 tests in 21.903s`, `FAILED (failures=1, errors=5)` --
+  the six reds are the pre-existing uncommitted hunyuan increment, not this one; `compileall` exit 0;
+  committed with this handoff)
+- **Earlier status 12:32 (k3f7):** T-045 objective 4 increment 1: standalone Hunyuan3D 2.0 geometry backend + 11-case guard landed; suite Ran 143, 0 failed,
+  21.9 s; `compileall` exit 0; graphify updated; committed with this handoff
 - **Earlier status 11:20 (t4r2):** T-044 done: compatible stacks share ONE environment, committed
   `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0; `graphify update .` rebuilt 1252 nodes
+- **T-046 policy removal + runtime diagnosis (w9zt, 13:55-14:20):** removed the runner-level
+  territory/region/country + accept-terms + notice-gate layer across the whole live path -- `ui.py`
+  (no drawn switch, three technical failure rows), `properties.py` (no scene flag), `operators.py`
+  (`_runner_declaration()` takes no settings), `bridge.py` (payload carries profiles only),
+  `engine/protocol.py` (no `acknowledged` check, legacy keys typed-and-ignored), `engine/runtime_setup.py`
+  (no `denied`, no `RuntimeGateError`; notices recorded as information), `engine/daemon.py` (gate branch
+  gone), `runtime.py` (`license_gate(rule, ack)` -> `license_notice(rule)`, keys subset of
+  `{license, license_url, code_url, note}`). Kept inert and untouched, out of scope: model-level
+  `license_required`/`license_authorized`, `LicenseAuthorizationError`, `http_451` wording. Migration:
+  `transfers.DEPRECATED_AUTHORITY_KEYS` + `_authority()` prunes a place/acceptance/declarer at
+  `IntentJournal.load`, `TransferStateJournal.load`, `begin()`, `request_pinned()` -- nothing rewrites
+  durable journals on disk. Guard swapped: `tests/test_runtime_license_gate.py` deleted,
+  `tests/test_runner_no_gating.py` (13 cases) landed, `tests/test_ui_runner_failure_text.py` (14 cases)
+  pins the live failure rows against both archived messages (`ui_helpers._CAUSE_WHOLE_MAX_CHARS` keeps
+  a short self-named refusal whole); `test_runtime_manifest.py` /
+  `test_runtime_progress.py` moved to the new arity and empty authorization.
+  Stale-UI cause proven, not guessed: the installed extension was already byte-equal to the repo and
+  contained no removed identifier, so the Territory dropdown the live panel drew was a stale in-memory
+  registration in an un-reloaded session (classes re-registered from the module in `sys.modules`,
+  `__pycache__` under both copies); "Accept terms" and the License section were real registered code.
+  Installed tree re-synced (22 files hash-equal) and both `__pycache__` trees cleared. Live lifecycle
+  proven in Blender 5.2 batch: 19 settings properties, none of the removed controls; a `.blend` written
+  with the old flag + territory enum loads back with 19 properties and no revived value; same 19 after
+  an unregister/register cycle; Models tab draws Folder / Models / License (License passive); 19
+  operators registered, runner enum install/cancel/resume/repair/update/uninstall/status/health intact.
+  Runtime failure diagnosed separately and NOT fixed (out of this increment): (1) the live loop --
+  the daemon's transfer-resume sweep (`engine/daemon.py` ~605) re-enqueues the runner provisioning
+  transfer as `download_model`, `catalog.get_model("runner")` raises `Unknown model: runner`, and
+  `_failure_code` maps it to `engine_error`/`error` (twelve `resume-*.json` archives 30 s apart,
+  2.59 GB of 5.26 GB done); (2) 2026-11-15 `WinError 5 Access is denied` on a `...states\*.json`
+  rename from `transfers._write` via `process.replace_atomic`. Next exact step: route
+  `model_id == RUNNER_MODEL_ID` to `_runtime` in that sweep, then the `replace_atomic` retry budget.
+  Docs: README-2.md notices paragraph rewritten from the blocked-until-accept wording.
 - **T-045 objective 4 increment 1 (k3f7, 12:20-12:32):** resumed from the clean tree at
   `d3659e7` -- the interrupted session left no log, no diff, no partial work (reality checked:
   `git status` clean, all four 11-20 logs carry summaries). Landed `sculptr/engine/sculptr_hunyuan_backend.py`,

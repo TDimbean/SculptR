@@ -9,7 +9,7 @@ Two directories, one writer each, so the two processes never race on a record:
 
 * `intent/<transfer_id>.json` — written only by the UI process. Records what the
   user asked for (and whether they paused or discarded it) *before* the command
-  is acknowledged, plus the pinned manifest identity.
+  is queued, plus the pinned manifest identity.
 * `state/<transfer_id>.json` — written only by the engine process. Records the
   attempt, retry information, and the durable byte offsets that were fsynced.
 
@@ -53,6 +53,28 @@ FAILED = "failed"
 DISCARDED_STATE = "discarded"
 # States the engine may resume on its own after a restart.
 RESUMABLE_STATES = frozenset({QUEUED, ACTIVE, RETRYING, WAITING, VERIFYING})
+
+# Authority keys an older build used to store in a transfer journal: a place a
+# runner decision was looked up in, and the acceptance that gated it. Nothing
+# reads them any more and nothing can write them, but the journals are durable,
+# so a record read back from disk still carries them. They are dropped where a
+# record is read, which means the next rewrite deletes them from the file: a
+# value only an older build could write never comes back as a control, and a
+# record whose only authority was one of these keys reads as unauthorized.
+DEPRECATED_AUTHORITY_KEYS = ("territory", "region", "country", "acknowledged", "declared_by")
+
+
+def _authority(record: Any) -> dict[str, Any]:
+    """The record's authorization with the deprecated authority keys dropped."""
+    authorization = record.get("authorization") if isinstance(record, Mapping) else None
+    if not isinstance(authorization, Mapping):
+        return {}
+    return {
+        key: value
+        for key, value in authorization.items()
+        if key not in DEPRECATED_AUTHORITY_KEYS
+    }
+
 # States the UI renders as "still working" rather than "finished".
 BUSY_STATES = frozenset({QUEUED, ACTIVE, RETRYING, WAITING, VERIFYING})
 TERMINAL_STATES = frozenset({PAUSED_STATE, INSTALLED, FAILED, DISCARDED_STATE})
@@ -272,16 +294,17 @@ class IntentJournal:
         model_id: str,
         pinned: Iterable[Mapping[str, Any]],
         *,
-        authorization: Mapping[str, Any],
+        authorization: Mapping[str, Any] | None = None,
         request: str = REQUESTED,
     ) -> dict[str, Any]:
         """Record a user-declared intent for a pinned manifest that is not a catalog model.
 
         Runner provisioning is pinned the same way models are (URL plus digest),
         but it is not in the model catalog, so it cannot go through `record`.
-        The authorization stored here is the user's own acceptance of the
-        upstream notices; the engine re-reads it and refuses on its own
-        authority, so the client writing this is not what makes the gate safe.
+        Nothing about provisioning needs a statement from the user first: the
+        authorization written here is the model-level kind only (a catalog entry
+        that carries a restricted pin), and an older build's authority keys are
+        dropped on the way in, so a record revived from disk cannot carry them.
         """
         identifier = transfer_id(model_id, pinned)
         existing = self.load(identifier)
@@ -293,7 +316,7 @@ class IntentJournal:
             "request": request if request in INTENT_REQUESTS else REQUESTED,
             "pinned": list(pinned),
             "manifest_fingerprint": manifest_fingerprint(pinned),
-            "authorization": dict(authorization),
+            "authorization": _authority(authorization or {}),
             "client_pid": os.getpid(),
             "created_at": existing.get("created_at") or now,
             "updated_at": now,
@@ -310,6 +333,7 @@ class IntentJournal:
         record = _read(path)
         if record.get("schema") != SCHEMA or not record.get("transfer_id"):
             return {}
+        record["authorization"] = _authority(record)
         return record
 
     def set_request(self, identifier: str, request: str) -> dict[str, Any]:
@@ -360,6 +384,7 @@ class TransferStateJournal:
         record = _read(path)
         if record.get("schema") != SCHEMA or not record.get("transfer_id"):
             return {}
+        record["authorization"] = _authority(record)
         return record
 
     def iter(self) -> list[dict[str, Any]]:
@@ -422,7 +447,7 @@ class TransferStateJournal:
             "error_code": None,
             "manifest": entries,
             "manifest_fingerprint": manifest_fingerprint(entries),
-            "authorization": dict(intent.get("authorization") or {}),
+            "authorization": _authority(intent),
             "files": files,
             "total_bytes": sum(int(entry.get("size") or 0) for entry in entries),
             "completed_bytes": sum(entry["offset"] for entry in files.values()),

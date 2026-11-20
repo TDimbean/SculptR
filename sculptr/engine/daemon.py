@@ -123,7 +123,7 @@ _TRANSFER_STATUS = {
 
 # Provisioning lives in its own module so the daemon stays a dispatcher: the
 # runner shares the download engine's journals and reporting, not its HF client.
-from .runtime_setup import RunnerInstaller, RuntimeGateError, RuntimeSetupError
+from .runtime_setup import RunnerInstaller, RuntimeSetupError
 from ..runtime import environment_interpreter, read_state as runner_read_state, runner_root
 from ..runtime_manifest import RUNNER_VERSION
 
@@ -1051,16 +1051,6 @@ class EngineDaemon:
                 error_code="license_authorization_required",
             )
             self.log.exception("job_license", fields={"job": job_id, "action": action})
-        except RuntimeGateError as error:
-            # The refusal is the engine's own decision from the acceptance the
-            # command carries; the client's word alone never reached this point.
-            writer.update(
-                "failed",
-                "license",
-                redact(str(error)),
-                error_code=f"runner_{getattr(error, 'code', 'gate')}",
-            )
-            self.log.exception("job_runtime_gate", fields={"job": job_id, "action": action})
         except RuntimeSetupError as error:
             code = str(getattr(error, "code", "") or "setup")
             writer.update("failed", "runtime", redact(str(error)), error_code=f"runtime_{code}")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -115,7 +116,7 @@ FAILURE_MESSAGES = {
     "checkpoint_failed": "Progress could not be saved, so the transfer paused to avoid losing bytes.",
     "engine_interrupted": "The engine stopped mid-download. Saved bytes resume on the next engine.",
     "engine_stopped": "The engine stopped mid-download. Saved bytes resume on the next engine.",
-    "engine_error": "The engine hit an internal error. Saved bytes are kept; press Recover.",
+    "engine_error": "Engine internal error; its log names the stage. Bytes kept.",
     "hub_error": "The model repository returned an unexpected error. Saved bytes are kept.",
     "backend_failed": "The inference backend failed. Saved model bytes are unaffected.",
     "runtime_not_installed": "The inference runtime is not installed.",
@@ -222,6 +223,54 @@ def failure_message(error_code: Any, detail: str = "") -> str:
     if message:
         return message
     return detail or (code.replace("_", " ").title() if code else "")
+
+
+# A failure row has to say what the engine actually hit, so the journal's own
+# words are read twice: once for the underlying error, once for the stage it
+# stopped at. The generic map above is a last resort for a record with no
+# detail at all -- it is never what a technical reader wants, and a policy-era
+# phrase can no longer stand in for either fact.
+_CAUSE_RE = re.compile(r"\[WinError (\d+)\]\s*([^:;'\"|]+)")
+# The whole message is kept as the cause when it is short enough to read as one
+# row: 70 is the width every drawn row is pinned to, so a kept message cannot be
+# elided in the middle and hide the fault it already names.
+_CAUSE_WHOLE_MAX_CHARS = 70
+_CAUSE_RE_FALLBACK = re.compile(
+    r"([A-Za-z][A-Za-z_]*(?:Error|Exception|Fault))\s*:\s*([^:;'\"|]+)"
+)
+_STAGE_RE = re.compile(r"([A-Za-z ]*?)\s*failed for (\S+)")
+
+
+def failure_cause(detail: Any) -> str:
+    """The underlying error a journal message carries, with paths left out."""
+    text = " ".join(str(detail or "").split())
+    win = _CAUSE_RE.search(text)
+    if win:
+        return f"WinError {win.group(1)}: {win.group(2).strip()}"
+    generic = _CAUSE_RE_FALLBACK.search(text)
+    if generic:
+        return f"{generic.group(1)}: {generic.group(2).strip()}"
+    if ": " in text:
+        # A message that already names its own problem ("Unknown model: runner") is
+        # shown whole -- splitting it would keep the object and drop the fault. Only
+        # a long retry-wrapped message needs its tail, which is where the errno lives.
+        return text if len(text) <= _CAUSE_WHOLE_MAX_CHARS else text.rpartition(": ")[2]
+    return text
+
+
+def failure_stage(detail: Any, phase: Any = "") -> str:
+    """The stage the engine stopped at: the verb it used and the artifact it named."""
+    text = " ".join(str(detail or "").split())
+    match = _STAGE_RE.search(text)
+    if match:
+        verb = match.group(1).strip() or "download"
+        target = Path(match.group(2)).name
+        return f"Stage: {verb} of {target}"
+    if ": " in text:
+        word = str(phase or "").strip().replace("_", " ")
+        if word and word != "error":
+            return f"Stage: {word}"
+    return ""
 
 
 def status_label(status: Any, progress: Any = 0.0, detail: str = "", retry: Any = None) -> str:

@@ -1,8 +1,8 @@
 """Pinned provisioning manifests: plan order, shared-byte identity, honest estimates.
 
 Nothing here touches the network: the manifest carries the digests and lengths
-read from the upstream index, so the tests prove the *accounting and gating*
-rules, not that a download works.
+read from the upstream index, so the tests prove the *accounting* rules, not
+that a download works.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sculptr.runtime import (
     eligible_profiles,
     estimate,
     journal_entries,
-    license_gate,
+    license_notice,
     plan,
 )
 from sculptr.runtime_manifest import ARTIFACTS, PROFILES, artifact_identity, platform_key
@@ -62,7 +62,7 @@ class SharedBytes(unittest.TestCase):
 class Estimates(unittest.TestCase):
     def test_unknown_sizes_never_fake_a_percentage(self) -> None:
         for platform in runtime_manifest.PLATFORMS:
-            values = estimate(platform, True)
+            values = estimate(platform)
             known = 0
             unknown = 0
             for entry in ARTIFACTS[platform]:
@@ -76,38 +76,44 @@ class Estimates(unittest.TestCase):
             self.assertEqual(values["disk_bytes"], DISK_SLACK_MULTIPLIER * known)
             self.assertEqual(values["unknown_sizes"], unknown)
 
-    def test_blocked_profile_shows_instead_of_installing(self) -> None:
-        blocked = estimate("nt-x86_64", False)
-        self.assertTrue(blocked["blocked_profiles"])
+    def test_the_estimate_asks_nothing_of_the_user(self) -> None:
+        # An older build passed an acceptance here and reported a blocked set the
+        # card drew as a reason nothing could install. Both halves are gone: the
+        # estimate takes the platform alone and no profile can be blocked.
+        with self.assertRaises(TypeError):
+            estimate("nt-x86_64", False)
+        for platform in runtime_manifest.PLATFORMS:
+            self.assertNotIn("blocked_profiles", estimate(platform))
 
 
-class NoticeGate(unittest.TestCase):
-    def test_gate_refuses_until_the_notice_is_accepted(self) -> None:
+class NoticeText(unittest.TestCase):
+    def test_a_notice_names_itself_and_judges_nothing(self) -> None:
         rule = "tencent-hunyuan-community"
-        unaccepted = license_gate(rule, False)
-        self.assertFalse(unaccepted["allowed"])
-        self.assertEqual(unaccepted["reason"], "acknowledgement_required")
-        self.assertIn("accept", unaccepted["message"])
-        self.assertTrue(license_gate(rule, True)["allowed"])
+        notice = license_notice(rule)
+        self.assertEqual(notice["license"], runtime_manifest.LICENSES[rule]["name"])
+        self.assertEqual(notice["license_url"], runtime_manifest.LICENSES[rule]["url"])
+        for verdict in ("allowed", "reason", "message", "blocked"):
+            self.assertNotIn(verdict, notice)
 
-    def test_permissive_code_license_never_grants_weight_rights(self) -> None:
+    def test_a_permissive_rule_still_states_itself(self) -> None:
         # The rule covers adapter CODE only; weights are registered separately
-        # and no rule here can make them fetchable. What this proves is that
-        # even a permissive notice still needs the user's own acceptance.
+        # and no rule here can make them fetchable. The notice is still stated
+        # -- attribution travels -- while deciding nothing.
         hi3d_rule = PROFILES["hi3d"]["license_rule"]
         self.assertEqual(hi3d_rule, "mit")
-        unaccepted = license_gate(hi3d_rule, False)
-        self.assertFalse(unaccepted["allowed"])
-        self.assertEqual(unaccepted["reason"], "acknowledgement_required")
-        self.assertTrue(license_gate(hi3d_rule, True)["allowed"])
+        notice = license_notice(hi3d_rule)
+        self.assertEqual(notice["license"], runtime_manifest.LICENSES[hi3d_rule]["name"])
+        self.assertNotIn("allowed", notice)
 
-    def test_one_acceptance_opens_every_eligible_profile(self) -> None:
-        # One installation box: the same acceptance opens every worker whose
-        # rule exists, so the card never offers a per-worker licensing choice.
-        eligible = eligible_profiles("nt-x86_64", True)
+    def test_every_profile_is_offered_without_any_statement(self) -> None:
+        # One installation box: every pinned worker is offered on the same click,
+        # so the card never offers a per-worker licensing choice.
+        eligible = eligible_profiles("nt-x86_64")
         self.assertIn("hi3d", eligible)
         self.assertIn("hunyuan", eligible)
-        self.assertTrue(all(info["gate"]["allowed"] for info in eligible.values()))
+        for info in eligible.values():
+            self.assertTrue(info["platform_available"])
+            self.assertNotIn("gate", info)
 
     def test_platform_key_matches_manifest_keys(self) -> None:
         self.assertEqual(platform_key("nt", "AMD64"), "nt-x86_64")

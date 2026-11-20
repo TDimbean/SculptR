@@ -35,8 +35,8 @@ class OneIdentity(unittest.TestCase):
                 first = intents.request_pinned(
                     RUNNER_MODEL_ID,
                     journal_entries("nt-x86_64", ("hunyuan", "hi3d")),
-                    authorization={"acknowledged": True},
                 )
+            self.assertEqual(first["authorization"], {})
             self.assertEqual(
                 first["transfer_id"],
                 transfer_id(RUNNER_MODEL_ID, journal_entries("nt-x86_64", ("hi3d", "hunyuan"))),
@@ -71,7 +71,7 @@ class SharedBytes(unittest.TestCase):
             self.assertEqual(len(paths), len(set(paths)))
 
     def test_unknown_lengths_stay_out_of_the_ratio(self) -> None:
-        plan = estimate("posix-x86_64", True)
+        plan = estimate("posix-x86_64")
         manifest = list(journal_entries("posix-x86_64", ("hunyuan", "hi3d")))
         sized = [entry for entry in manifest if entry.get("size") is not None]
         self.assertEqual(plan["network_bytes"], sum(int(entry["size"]) for entry in sized))

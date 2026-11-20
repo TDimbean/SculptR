@@ -51,7 +51,7 @@ from ..runtime import (
     environment_groups,
     environment_isolation,
     journal_entries,
-    license_gate,
+    license_notice,
     pinned_build_conflicts,
     plan,
     read_state,
@@ -487,40 +487,17 @@ class RunnerInstaller:
                 f"No pinned manifest for {platform}. The runner supports Windows x64 "
                 "and Linux x86_64 on NVIDIA; nothing was installed.",
             )
-        acknowledged = bool(payload.get("acknowledged"))
-        denied: dict[str, dict] = {}
-        for name in wanted:
-            decision = license_gate(PROFILES[name]["license_rule"], acknowledged)
-            if not decision["allowed"]:
-                denied[name] = decision
-        profiles = tuple(name for name in wanted if name not in denied)
-        if denied:
-            # A gated worker is never installed "silently": the refusal is logged
-            # and the card keeps showing it as blocked with the reason.
-            self._log_event(
-                "profiles_skipped_by_gate",
-                skipped=", ".join(denied),
-                note="the gated worker stays unavailable for this user",
-            )
-        if not profiles:
-            if not any(
-                gate["allowed"]
-                for gate in (
-                    license_gate(PROFILES[name]["license_rule"], acknowledged)
-                    for name in PROFILES
-                )
-            ):
-                raise RuntimeGateError(
-                    "nothing_eligible",
-                    "No runner worker can be provisioned for this user; "
-                    "the Runner card lists why each one is blocked.",
-                )
-            reasons = "; ".join(f"{name}: {info['message']}" for name, info in denied.items())
-            raise RuntimeGateError(
-                "license_gate",
-                f"These workers cannot be provisioned for this user: {reasons}",
-                artifact=", ".join(denied),
-            )
+        profiles = wanted
+        # Attribution travels, it never decides: the notice named next to each
+        # worker is recorded so the log shows whose artifacts these bytes are,
+        # and nothing here waits for a statement from the user.
+        self._log_event(
+            "notices_recorded",
+            workers=", ".join(
+                f"{name}: {license_notice(PROFILES[name]['license_rule'])['license']}"
+                for name in profiles
+            ),
+        )
         # One shared builder for the transfer identity: the UI writes the same
         # entries into the intent journal, and the id both sides agree on comes
         # from these dicts, so a reconnect re-opens this record instead of
@@ -528,15 +505,12 @@ class RunnerInstaller:
         entries = journal_entries(platform, profiles)
         identifier = transfer_id(RUNNER_MODEL_ID, entries)
         intent = self.intents.load(identifier)
-        authorization = intent.get("authorization") or {}
-        if "acknowledged" not in authorization:
-            # The engine is authoritative: a command that arrives without the
-            # user's acceptance cannot pass the notice gate even if the UI built
-            # one, and an intent written before this build carries no acceptance
-            # of its own to read back.
-            authorization = {"acknowledged": acknowledged}
+        # An older build wrote a runner authorization into this journal: a place
+        # its decision looked a term up in plus the acceptance that gated it.
+        # Nothing reads either, and IntentJournal.load drops those keys when the
+        # record is read back, so provisioning states nothing about them.
         record = self.states.load(identifier) or self.states.begin(
-            {"transfer_id": identifier, "model_id": RUNNER_MODEL_ID, "authorization": authorization},
+            {"transfer_id": identifier, "model_id": RUNNER_MODEL_ID},
             entries,
             attempt_id=new_attempt_id(),
             session_id=self.session_id,
@@ -1202,17 +1176,6 @@ class RunnerInstaller:
         state["runner_version"] = None
         atomic_write_json(self.root / STATE_FILE, state)
         return {"removed": removed}
-
-
-class RuntimeGateError(RuntimeSetupError):
-    """A notice refusal, kept distinct from a technical failure.
-
-    Nothing here is retryable by pressing a button again: the message names the
-    acceptance the user has to make, and no code path around this class
-    provisions an artifact whose notice has not been accepted. A source that is
-    gated, authenticated, or gone is not decided here at all -- it fails where
-    its bytes are fetched, as an ordinary download error.
-    """
 
 
 def torch_version(record: Mapping[str, Any] | None) -> str | None:

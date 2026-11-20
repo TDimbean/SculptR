@@ -397,18 +397,17 @@ def _runner_busy(context) -> bool:
     )
 
 
-def _runner_declaration(settings) -> dict[str, Any]:
-    """The licensing facts the engine re-checks against the manifest.
+def _runner_declaration() -> dict[str, Any]:
+    """What one runner action covers: the pinned worker profiles it provisions.
 
-    The only licensing fact is the user's own acceptance: nothing here looks
-    anyone up or decides a place, and the engine re-reads it on every runner
-    action, so the UI states intent rather than authority. Profiles lists every
-    pinned profile so one installation box provisions everything eligible;
+    Nothing else belongs on a runner payload. An older build also sent an
+    acceptance (and, before that, a place); the payload narrowing in the bridge
+    drops those keys and the journals drop them on read, so the card states the
+    transaction only -- all pinned profiles in one installation box, because
     per-profile buttons would split one transaction into two.
     """
     return {
         "profiles": list(RUNNER_PROFILES),
-        "acknowledged": bool(settings.runner_terms_acknowledged),
     }
 
 
@@ -416,8 +415,8 @@ class SCULPTR_OT_runtime_action(bpy.types.Operator):
     bl_idname = "sculptr.runtime_action"
     bl_label = "Runner Action"
     bl_description = (
-        "Queue one runner provisioning action: one installation box, its "
-        "controls, and the acceptance the engine re-checks"
+        "Queue one runner provisioning action: one installation box and its "
+        "controls; provisioning needs no statement from you first"
     )
 
     action: EnumProperty(
@@ -443,7 +442,7 @@ class SCULPTR_OT_runtime_action(bpy.types.Operator):
             # Cancel is not a provisioning payload: the engine cancels a job
             # by id through its own channel, and the runner protocol
             # deliberately has no "runtime_cancel" an arbitrary payload could
-            # smuggle next to the licensing declaration.
+            # smuggle next to the workers this action covers.
             job_id = self.job_id or str(getattr(settings, "runner_job_id", ""))
             if not job_id:
                 self.report({"ERROR"}, "No runner job is available to cancel")
@@ -464,7 +463,7 @@ class SCULPTR_OT_runtime_action(bpy.types.Operator):
         # and the durable saved bytes continue instead of restarting.
         wire_action = "runtime_install" if self.action in {"install", "resume"} else f"runtime_{self.action}"
         payload = {
-            **_runner_declaration(settings),
+            **_runner_declaration(),
             "models_directory": str(get_models_directory(context)),
         }
         try:

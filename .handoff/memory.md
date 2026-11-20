@@ -480,3 +480,51 @@
   (stub adapter records the kwargs the backend sends; 11 cases); hub installs include paths
   verbatim under the model root (`hub._RemoteFile.local_path` mirrors the manifest), which is
   why pairing scans directories by NAME (depth 3) instead of a layout guess.
+
+## 2026-11-20 (session 2026-11-20-w9zt, T-046 policy removal + runtime diagnosis)
+
+- Decision: two authorization layers exist and only one is removable. Removed everywhere on the
+  live path: the runner-level policy (a place/territory, an acceptance, a notice verdict, `blocked_profiles`,
+  `RuntimeGateError`, the drawn accept switch, the scene flag). Kept inert and untouched: the model-level
+  hub invariant (`license_required`/`license_authorized`, `LicenseAuthorizationError`,
+  `hub._RemoteFile.license_required`, `http_451` -> "The file is unavailable for legal reasons. Review
+  the model's license."). WHY: the hub invariant is what the download engine needs to answer an upstream
+  that withholds bytes; the runner verdict decided nothing the upstream does not already decide.
+- Decision: a license notice is information, never a verdict. `license_notice(rule)` returns keys that
+  are a subset of `{license, license_url, code_url, note}` and no `allowed`/`reason`/`message`; the
+  renamed function is the guard, since a name that can answer "allowed" is one call from being a gate.
+- Decision: deprecated authority keys are pruned where a record is READ
+  (`transfers.DEPRECATED_AUTHORITY_KEYS` + `_authority()` in `IntentJournal.load`,
+  `TransferStateJournal.load`, `begin()`, `request_pinned()`), never rewritten on disk. WHY: an old
+  `.blend`, a prefs file, and an old journal must all be unable to recreate a control, and rewriting
+  durable journals to erase UI is a worse lie than ignoring a key that no code reads.
+- Cause (stale live UI): the installed extension was already byte-identical to the repo and held no
+  removed identifier, yet the live panel still drew a Territory dropdown -- the un-reloaded session
+  re-registers classes from the module already in `sys.modules` (and `__pycache__` sat under both
+  copies), not from disk. "Accept terms" and the License section were real registered code. WHY: a
+  stale in-memory registration, not a stale copy, is what a panel that "should be gone" shows; fix is
+  a reload (or restart), and the removal itself must be provable in a fresh session -- which it is.
+- Cause (live runtime failure, pre-existing, unfixed): the daemon's automatic transfer-resume sweep
+  (`engine/daemon.py` ~line 605) re-enqueues every open transfer as `action="download_model"`, and
+  runner provisioning transfers are keyed by the pseudo-model id `RUNNER_MODEL_ID = "runner"`, which
+  `catalog.get_model` refuses -> `ValueError("Unknown model: runner")` -> `_failure_code` = `engine_error`,
+  `_failure_phase` = `error`. Evidence: twelve `resume-*.json` archives 30 s apart at
+  `completed_bytes=2596950983 / total_bytes=5263473541`, and engine.log pairs `transfer_resume`
+  (`transfer=t-bcf089e07f609ef60296b88a80ca8f9 model_id=runner from_state=active`) with
+  `job_failed`. Exact next step: route `model_id == RUNNER_MODEL_ID` to the runner channel (`_runtime`)
+  in that sweep.
+- Cause (second live failure, 2026-11-15 archive `63bb0458...json`): `Download failed for hunyuan3d-dit-v2-1/model.fp16.ckpt
+  after 6 attempts: [WinError 5] Access is denied: '...states\.63bb...json.y8ah8op6' -> '...states\63bb...json'`
+  -- an atomic rename over a handle another process holds open, i.e. `transfers._write` via
+  `process.replace_atomic` (10 tries / 0.02 s backoff). Exact next step after the routing fix: raise
+  the retry budget or share the handle.
+- Gotcha: Blender elides the MIDDLE of a label, so one long row hides the errno that matters. The live
+  failure block draws three short rows (cause / stage / hint), each under the 70-char pin, plus the
+  Diagnostics button, which opens the folder holding `engine.log`, `bridge.log`, and the job archives.
+- Gotcha: Blender 5.2 dropped `bpy.context.info` and `bpy.context.registry`; a batch probe that wants
+  them must fall back (operators via `dir(bpy.ops.<pkg>)`) or the probe dies before it proves anything.
+- Pointers: guard `tests/test_runner_no_gating.py` (13 cases, replaced `tests/test_runtime_license_gate.py`);
+  live probes `unsloth-tmp/live_gating_probe.py`, `unsloth-tmp/legacy_blend_writer.py` (writes
+  `legacy_build.blend` carrying the removed controls), `unsloth-tmp/sync_live_copy.py` (mirrors the repo
+  tree onto the installed extension and clears bytecode); migration constants in `sculptr/transfers.py`;
+  failure-text helpers in `sculptr/ui_helpers.py` (`failure_cause`, `failure_stage`).

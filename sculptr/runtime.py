@@ -1,10 +1,11 @@
-"""Runner plan, license notices and status views shared by the UI and the engine.
+"""Runner plan, upstream notices and status views shared by the UI and the engine.
 
 This module owns no transport and no subprocess: it decides *what* may be
-provisioned (the notice gate, the platform manifest) and reports *what is
-there* (the state the engine persisted). Provisioning itself lives in
-``sculptr/engine/runtime_setup.py`` so nothing heavy ever runs on Blender's
-main thread.
+provisioned (the pinned manifest for the platform) and reports *what is
+there* (the state the engine persisted). Upstream notices are attribution the
+reader can look at; they authorize, gate, or block nothing. Provisioning itself
+lives in ``sculptr/engine/runtime_setup.py`` so nothing heavy ever runs on
+Blender's main thread.
 """
 
 from __future__ import annotations
@@ -46,38 +47,24 @@ def _license_rule(key: str) -> dict:
     return LICENSES.get(key, {})
 
 
-def license_gate(rule_key: str, acknowledged: bool) -> dict:
-    """Decide whether one upstream notice permits provisioning right now.
+def license_notice(rule_key: str) -> dict:
+    """Attribution for one upstream notice: names, links, and the note.
 
-    The rule states a notice, never a region: a restricted artifact is
-    provisioned only once the user has accepted the notice that travels with
-    the answer, and the notice itself -- name, link and note -- is what the
-    card shows them. Upstream access controls (a gated repository, an
-    authentication wall, a source that went away) belong to the source that
-    serves the bytes and come back as ordinary, actionable download errors
-    where the bytes are fetched; nothing here needs to know where anyone is,
-    and nothing here restates a license the model cards already carry.
+    A notice states a fact about whose artifacts a pinned plan fetches; it
+    decides nothing. Provisioning never waits on an acceptance, no action here
+    is gated by a notice, and the text the License panel and the model cards
+    already carry is what the reader sees. Upstream access controls (a gated
+    repository, an authentication wall, a source that went away) belong to the
+    source that serves the bytes and come back as ordinary, actionable download
+    errors where the bytes are fetched.
     """
     rule = _license_rule(rule_key)
     if not rule:
-        return {"allowed": True, "reason": "", "message": "", "license": rule_key, "license_url": None}
-    if not acknowledged:
-        return {
-            "allowed": False,
-            "reason": "acknowledgement_required",
-            "message": (
-                f"Confirm you accept the {rule.get('name', rule_key)} before {rule_key} "
-                "is installed."
-            ),
-            "license": rule.get("name", rule_key),
-            "license_url": rule.get("url"),
-        }
+        return {"license": rule_key, "license_url": None, "code_url": None, "note": ""}
     return {
-        "allowed": True,
-        "reason": "",
-        "message": "",
         "license": rule.get("name", rule_key),
         "license_url": rule.get("url"),
+        "code_url": rule.get("code_url"),
         "note": rule.get("note", ""),
     }
 
@@ -319,27 +306,27 @@ def journal_entries(platform: str, profiles: Iterable[str]) -> tuple[dict[str, A
     return tuple(selected)
 
 
-def eligible_profiles(platform: str, acknowledged: bool) -> dict:
-    """Which worker profiles may be provisioned right now.
+def eligible_profiles(platform: str) -> dict:
+    """Which worker profiles this platform has a pinned plan for.
 
-    Eligibility is a manifest question (is there a pinned plan for this
-    platform) plus one notice question (has the user accepted the terms);
-    neither asks anything about a place.
+    Eligibility is a manifest question only: is there a pinned plan for this
+    platform. Nothing about a profile waits on a statement from the user, and
+    nothing here asks anything about a place. `notice` is the attribution that
+    travels with the profile's artifacts -- informational, never a verdict.
     """
     result: dict[str, dict] = {}
     for name, profile in PROFILES.items():
-        gate = license_gate(profile["license_rule"], acknowledged)
         available = bool(platform and platform in ARTIFACTS)
         result[name] = {
             "name": profile["name"],
             "platform_available": available,
-            "gate": gate,
+            "notice": license_notice(profile["license_rule"]),
             "memory_note": profile.get("memory_note", ""),
         }
     return result
 
 
-def estimate(platform: str, acknowledged: bool) -> dict:
+def estimate(platform: str) -> dict:
     """Network and disk estimate for the one install action, in bytes.
 
     Only artifacts that are both eligible and size-pinned contribute to the
@@ -349,13 +336,8 @@ def estimate(platform: str, acknowledged: bool) -> dict:
     network = 0
     unknown = 0
     count = 0
-    blocked: list[str] = []
     seen: set[str] = set()
     for profile in PROFILES:
-        gate = license_gate(PROFILES[profile]["license_rule"], acknowledged)
-        if not gate["allowed"]:
-            blocked.append(profile)
-            continue
         for entry in plan(platform, profile):
             identity = artifact_identity(entry)
             if identity in seen:
@@ -372,7 +354,6 @@ def estimate(platform: str, acknowledged: bool) -> dict:
         "network_bytes": network,
         "unknown_sizes": unknown,
         "disk_bytes": network * DISK_SLACK_MULTIPLIER,
-        "blocked_profiles": tuple(blocked),
     }
 
 
@@ -387,10 +368,10 @@ def read_state(models_root):
     return payload if isinstance(payload, dict) else None
 
 
-def status(models_root, acknowledged: bool) -> dict:
+def status(models_root) -> dict:
     """Aggregate runner status for the single Runner card in the UI."""
     state = read_state(models_root)
-    profiles = eligible_profiles((state or {}).get("platform", ""), acknowledged)
+    profiles = eligible_profiles((state or {}).get("platform", ""))
     ready = tuple(
         name for name, info in (state or {}).get("ready", {}).items() if info.get("healthy")
     )
@@ -400,7 +381,6 @@ def status(models_root, acknowledged: bool) -> dict:
         "ready_profiles": ready,
         "profiles": profiles,
         "state": state or {},
-        "blocked": tuple(name for name, info in profiles.items() if not info["gate"]["allowed"]),
     }
 
 
@@ -408,7 +388,7 @@ __all__ = [
     "RUNNER_DIRECTORY",
     "STATE_FILE",
     "runner_root",
-    "license_gate",
+    "license_notice",
     "environment_launcher",
     "environment_interpreter",
     "environment_isolation",

@@ -448,22 +448,21 @@ class BridgeClient:
                     # dies mid-submit, the next engine still knows what was asked.
                     command["transfer_id"] = intent["transfer_id"]
             if action.startswith("runtime_"):
-                # The acceptance travels in one shape only, so the engine's gate
-                # reads a stated acceptance instead of guessing an absent one.
+                # A runner action states the transaction it owns: which workers
+                # it provisions. Nothing else travels -- an older build also put
+                # an acceptance and a place in this payload, and this narrowing
+                # is what drops them, so no older decision can be revived here.
                 declaration = dict(values.get("payload") or {})
-                for key in ("profiles", "acknowledged"):
-                    if key in values:
-                        declaration[key] = values[key]
+                if "profiles" in values:
+                    declaration["profiles"] = values["profiles"]
                 command["payload"] = {
                     "profiles": [str(name) for name in (declaration.get("profiles") or ())],
-                    "acknowledged": bool(declaration.get("acknowledged")),
                 }
                 if action == "runtime_install":
                     intent = self._record_runner_intent(command["payload"])
                     if intent:
                         # Durable before the command file exists: if Blender dies
-                        # mid-click, the next engine still knows what was asked and
-                        # under which acceptance.
+                        # mid-click, the next engine still knows what was asked.
                         command["transfer_id"] = intent["transfer_id"]
             _atomic_json(self._session / "commands" / f"{job_id}.json", command)
             self._pending[job_id] = {
@@ -702,18 +701,21 @@ class BridgeClient:
             return None
 
     def _record_runner_intent(self, declaration: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Persist the runner request plus the user's acceptance before any command file."""
+        """Persist the runner request before any command file exists.
+
+        The record states the request and the pinned manifest identity only. An
+        older build added an authorization here -- a place and an acceptance --
+        and those journal files are still on disk, so IntentJournal.load drops
+        those keys every time a record is read back: nothing re-reads them and
+        nothing can turn them into a control.
+        """
         profiles = tuple(declaration.get("profiles") or ())
         if not profiles:
             return None
         try:
             pinned = journal_entries(platform_key(os.name, platform.machine()), profiles)
             intents = self._require_intents()
-            return intents.request_pinned(
-                RUNNER_MODEL_ID,
-                pinned,
-                authorization={"acknowledged": bool(declaration.get("acknowledged"))},
-            )
+            return intents.request_pinned(RUNNER_MODEL_ID, pinned)
         except (JournalError, ValueError) as error:
             # Without the intent the engine still honours the command's own
             # declaration; it just cannot promise recovery after a restart.
