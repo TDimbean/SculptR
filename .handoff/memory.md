@@ -316,3 +316,34 @@
   (dead engine clears `_pending`), `bridge._active_download_job` :688-:696 (KEEPS `paused` in scope:
   that is the job the user acts on); job archives live at `<root>/.sculptr/jobs/*.json` and their
   `status` vocabulary is `{paused, installed, failed, cancelled, completed, not_downloaded}`.
+
+## 2026-11-20 (session 2026-11-20-v8wk)
+
+- Decision: the runner keeps exactly ONE authorization fact -- `runner_terms_acknowledged`
+  (payload key `acknowledged`) -- and loses everything territorial: the 90-entry
+  `TERRITORY_MEMBERSHIP` table, `territory_of`, the `territory` argument threaded through
+  `license_gate` / `eligible_profiles` / `estimate` / `status` / `provision` / `_validate_runner` /
+  the bridge payload / the UI row / the `runner_territory` enum, and the `territories_excluded`
+  fields plus the territory sentences in `runtime_manifest.py` LICENSES. WHY: the spec names
+  custom regional eligibility checks, geographic detection and model-specific policy
+  infrastructure as the removable layer; the acceptance of an upstream notice is the user's own
+  statement, not a policy about a place, and deleting it would make provisioning unconditional and
+  stop the card from recording that the notice was read. Kept: the notice (name + link + note)
+  travels with every refusal, and the model-level authorization for restricted catalog entries
+  (`catalog.py` `restricted` / `license_url`, `download_model` `license_authorized`) is untouched.
+  Regression coverage: `tests/test_runtime_license_gate.py` (NoticeGate 4 + EngineRefusal 2),
+  `tests/test_runtime_manifest.py` NoticeGate, `tests/test_runtime_progress.py`.
+- Decision: an intent's recorded acceptance is refilled only when absent (`if "acknowledged" not in
+  authorization`). WHY: a resume must not downgrade an acceptance the user already stated -- the same
+  rule the model transfers use; the command's own boolean still decides the gate for THIS action.
+  The old `if not authorization.get("territory")` test conflated "absent" with "falsy", which would
+  have rewritten an explicit `False` on every retry.
+- Decision: `"declared_by": "user"` in the runner intent authorization is dropped. WHY: that marker
+  existed only to prove a territory had not been guessed; with no place left to declare, the boolean
+  carries the whole fact.
+- Gotcha: `estimate()` / `eligible_profiles()` arity is load-bearing in three test files, and a
+  leftover place argument surfaces only when the suite runs (`test_runtime_progress.py:74`), not
+  from grepping the word "territory". Grep the geography VALUES too after such a removal.
+- Pointers: the runner's one decision layer is `runtime.py license_gate`; upstream access controls
+  (a gated repo, an authentication wall, a removed source) stay as ordinary `HubError` / download
+  errors in `hub.py`, and no HF access token is sent -- documented in README-2.md.

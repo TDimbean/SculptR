@@ -314,3 +314,14 @@ and rejected, for T-027: wrapping `diagnostics.py:111` `datetime.now()` in try/e
 - [ ] T-041 daemon must pass --env <venv dir> to inference_runner workers; UI/operators/properties pending subagent merge; second progress/state test file TODO; graphify update TODO; validation report TODO
 EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries to governed territories (romania->european-union, uk, south korea; unknown stay unknown; not-declared -> ''). tests/test_runtime_manifest.py still failing 5: eligible_profiles returns dict keyed by profile with nested gate (fix test), estimate['artifacts'] is int count (fix test), plan('nt-arm64',...) returns () not ValueError (fix test or runtime), hi3d gate returned allowed False for european-union/ack=False (recheck PROFILES hi3d license_rule). Next: rerun that test, then write tests/test_runtime_progress.py + test_runtime_state.py, wire daemon --env into inference worker argv, merge UI subagent output, docs, graphify update ., validation report.
 - T-041 [x] runner progress+state+gate tests green (tests/test_runtime_progress.py 5/5, test_runtime_state.py 5/5, test_runtime_license_gate.py 6/6, test_runtime_manifest.py 11/11); full suite 117/117 OK 15:57
+- T-042 [x] objective 1 -- runner territorial policy removed: `TERRITORY_MEMBERSHIP` + `territory_of`
+  deleted, `license_gate(rule_key, acknowledged)` one boolean, `eligible_profiles`/`estimate`/`status`
+  without the territory argument, `runner_territory` EnumProperty deleted, payload/plumbing/intent
+  authorization/protocol validation/UI row/docs/tests all updated, upstream notices + the model-level
+  restricted authorization kept. Suite Ran 116, 0 failed (one real leftover caught: `test_runtime_progress.py:74`
+  still passed a place argument to `estimate`); repo-wide grep for `territor` and for the old geography
+  strings = no matches. Details: `.handoff/log/2026-11-20-v8wk.md`.
+- [ ] T-043 objective 2 -- worker interpreter selection: `daemon.py` appends `--env <environment>` and
+      `inference_runner.py` prefixes `sys.path` with `<env>/site-packages`; instead launch workers with the
+      environment's own interpreter (`<environment>/Scripts/python.exe` on Windows,
+      `<environment>/bin/python` on Linux), no foreign site-packages injection, then prove isolation.

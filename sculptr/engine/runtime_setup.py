@@ -459,11 +459,10 @@ class RunnerInstaller:
                 f"No pinned manifest for {platform}. The runner supports Windows x64 "
                 "and Linux x86_64 on NVIDIA; nothing was installed.",
             )
-        territory = str(payload.get("territory") or "")
         acknowledged = bool(payload.get("acknowledged"))
         denied: dict[str, dict] = {}
         for name in wanted:
-            decision = license_gate(PROFILES[name]["license_rule"], territory, acknowledged)
+            decision = license_gate(PROFILES[name]["license_rule"], acknowledged)
             if not decision["allowed"]:
                 denied[name] = decision
         profiles = tuple(name for name in wanted if name not in denied)
@@ -479,7 +478,7 @@ class RunnerInstaller:
             if not any(
                 gate["allowed"]
                 for gate in (
-                    license_gate(PROFILES[name]["license_rule"], territory, acknowledged)
+                    license_gate(PROFILES[name]["license_rule"], acknowledged)
                     for name in PROFILES
                 )
             ):
@@ -502,10 +501,12 @@ class RunnerInstaller:
         identifier = transfer_id(RUNNER_MODEL_ID, entries)
         intent = self.intents.load(identifier)
         authorization = intent.get("authorization") or {}
-        if not authorization.get("territory"):
+        if "acknowledged" not in authorization:
             # The engine is authoritative: a command that arrives without the
-            # user's declaration cannot pass the gate even if the UI built one.
-            authorization = {"territory": territory, "acknowledged": acknowledged}
+            # user's acceptance cannot pass the notice gate even if the UI built
+            # one, and an intent written before this build carries no acceptance
+            # of its own to read back.
+            authorization = {"acknowledged": acknowledged}
         record = self.states.load(identifier) or self.states.begin(
             {"transfer_id": identifier, "model_id": RUNNER_MODEL_ID, "authorization": authorization},
             entries,
@@ -1068,11 +1069,13 @@ class RunnerInstaller:
 
 
 class RuntimeGateError(RuntimeSetupError):
-    """A territory or licensing refusal, kept distinct from a technical failure.
+    """A notice refusal, kept distinct from a technical failure.
 
     Nothing here is retryable by pressing a button again: the message names the
-    declaration the user has to make, and no code path around this class fetches
-    restricted code or weights for a restricted territory.
+    acceptance the user has to make, and no code path around this class
+    provisions an artifact whose notice has not been accepted. A source that is
+    gated, authenticated, or gone is not decided here at all -- it fails where
+    its bytes are fetched, as an ordinary download error.
     """
 
 

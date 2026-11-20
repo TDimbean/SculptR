@@ -1052,8 +1052,8 @@ class EngineDaemon:
             )
             self.log.exception("job_license", fields={"job": job_id, "action": action})
         except RuntimeGateError as error:
-            # The refusal is the engine's own decision from the declared
-            # territory; the client's word alone never reached this point.
+            # The refusal is the engine's own decision from the acceptance the
+            # command carries; the client's word alone never reached this point.
             writer.update(
                 "failed",
                 "license",

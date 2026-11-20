@@ -22,8 +22,8 @@ ALLOWED_ACTIONS = {
     "shutdown",
     # Runner provisioning: one installation transaction and its controls. The
     # actions exist here so a hand-written command cannot reach provisioning
-    # with a payload that skips the territory/licensing declaration the engine
-    # re-checks (see engine/runtime_setup.py provision()).
+    # with a payload that skips the notice acceptance the engine re-checks
+    # (see engine/runtime_setup.py provision()).
     "runtime_install",
     "runtime_repair",
     "runtime_update",
@@ -148,11 +148,13 @@ def validate_command(command: dict[str, Any], expected_session: str) -> dict[str
 
 
 def _validate_runner(command: dict[str, Any], action: str) -> None:
-    """Type the runner payload so the licensing gate reads a declaration, not an absence.
+    """Type the runner payload so the notice gate reads an acceptance, not an absence.
 
-    Absent is not the same as declined: a payload with no territory is refused
-    here instead of defaulted, because defaulting a region would silently decide
-    a licensing question for the user.
+    Absent is not the same as declined: a payload with no acknowledgement is
+    refused here instead of defaulted, because defaulting an acceptance would
+    silently decide a licensing question for the user. Nothing here carries a
+    place -- the runner's decision needs none -- so the payload states only
+    which workers the action covers and whether the notices were accepted.
     """
     payload = command.get("payload")
     if not isinstance(payload, dict):
@@ -164,8 +166,6 @@ def _validate_runner(command: dict[str, Any], action: str) -> None:
         raise CommandError("payload.profiles must be strings")
     if action in {"runtime_install", "runtime_repair", "runtime_update"} and not profiles:
         raise CommandError("Runner provisioning requires at least one worker profile")
-    if not isinstance(payload.get("territory"), str):
-        raise CommandError("payload must state the territory the user declared")
     if not isinstance(payload.get("acknowledged"), bool):
         raise CommandError("payload must state the acknowledgement as a boolean")
 

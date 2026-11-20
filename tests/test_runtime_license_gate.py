@@ -1,9 +1,12 @@
-"""The licensing gate refuses this deployment; nothing here bypasses it.
+"""The notice gate refuses provisioning the user has not accepted; nothing here bypasses it.
 
-Romania sits inside the European Union, and the Tencent Hunyuan community
-agreements exclude the EU, the United Kingdom and South Korea. The test drives
-both layers - the shared decision table and the engine's own refusal - so no
-caller, and no spelling trick, can turn a blocked worker into an installed one.
+The runner carries upstream notices rather than a policy of its own: a
+restricted rule blocks until the user accepts the notice named beside it, and
+the test drives both layers - the shared decision and the engine's own refusal
+- so no caller, and no spelling trick, can turn an unaccepted worker into an
+installed one. Nothing here looks a place up: the gate takes one boolean, so
+there is no place argument left to spoof, and no notice text is restated from
+the upstream source that carries it.
 """
 
 from __future__ import annotations
@@ -13,57 +16,48 @@ import unittest
 
 from sculptr import runtime
 from sculptr.engine.runtime_setup import RuntimeGateError
-from sculptr.runtime import eligible_profiles, license_gate, territory_of
-from sculptr.runtime_manifest import PROFILES
+from sculptr.runtime import eligible_profiles, license_gate
+from sculptr.runtime_manifest import LICENSES, PROFILES
 from sculptr.transfers import IntentJournal, TransferStateJournal
 
 
-class TerritoryMap(unittest.TestCase):
-    def test_romanian_declaration_lands_in_the_union(self) -> None:
-        self.assertEqual(territory_of("Romania"), "european-union")
-        self.assertEqual(territory_of("ROMANIA"), "european-union")
-        self.assertEqual(territory_of(""), "")
-        self.assertEqual(territory_of("not-declared"), "")
-        # An unstated country is never guessed on the user's behalf.
-        self.assertEqual(territory_of("nowhere-at-all"), "nowhere-at-all")
-
-
-class NoBypass(unittest.TestCase):
-    def test_no_spelling_or_flag_opens_the_restricted_rule(self) -> None:
+class NoticeGate(unittest.TestCase):
+    def test_the_gate_takes_one_boolean_and_nothing_else(self) -> None:
+        # The decision is a boolean: a place cannot be spelled, guessed or
+        # defaulted into it, because there is no argument that takes one.
         rule = PROFILES["hunyuan"]["license_rule"]
-        for declared in (
-            "romania",
-            "Romania",
-            "european-union",
-            "european union",
-            "EU",
-            "european-union ",
-            "eu",
-            "nowhere-at-all",
-        ):
-            for acknowledged in (False, True):
-                gate = license_gate(rule, declared, acknowledged)
-                self.assertFalse(gate["allowed"])
-                self.assertIn(
-                    gate["reason"],
-                    ("territory_not_declared", "territory_excluded", "territory_unrecognized"),
-                )
+        self.assertFalse(license_gate(rule, False)["allowed"])
+        self.assertEqual(license_gate(rule, False)["reason"], "acknowledgement_required")
+        self.assertTrue(license_gate(rule, True)["allowed"])
 
-    def test_permissive_rule_still_needs_the_declaration(self) -> None:
-        rule = PROFILES["hi3d"]["license_rule"]
-        self.assertFalse(license_gate(rule, "", True)["allowed"])
-        self.assertTrue(license_gate(rule, "european-union", True)["allowed"])
-        self.assertFalse(license_gate(rule, "european-union", False)["allowed"])
+    def test_every_rule_needs_its_own_acceptance(self) -> None:
+        for profile in PROFILES:
+            rule = PROFILES[profile]["license_rule"]
+            if rule not in LICENSES:
+                continue
+            self.assertFalse(license_gate(rule, False)["allowed"])
+            self.assertEqual(license_gate(rule, False)["reason"], "acknowledgement_required")
+            self.assertTrue(license_gate(rule, True)["allowed"])
+
+    def test_the_notice_travels_with_the_refusal(self) -> None:
+        rule = PROFILES["hunyuan"]["license_rule"]
+        gate = license_gate(rule, False)
+        self.assertEqual(gate["license"], LICENSES[rule]["name"])
+        self.assertEqual(gate["license_url"], LICENSES[rule]["url"])
 
     def test_the_gate_is_per_worker_not_per_package(self) -> None:
-        eligible = eligible_profiles("nt-x86_64", "romania", True)
-        self.assertFalse(eligible["hunyuan"]["gate"]["allowed"])
-        self.assertEqual(eligible["hunyuan"]["gate"]["reason"], "territory_excluded")
-        self.assertTrue(eligible["hi3d"]["gate"]["allowed"])
+        unaccepted = eligible_profiles("nt-x86_64", False)
+        for profile in PROFILES:
+            if PROFILES[profile]["license_rule"] in LICENSES:
+                self.assertFalse(unaccepted[profile]["gate"]["allowed"])
+                self.assertIn("accept", unaccepted[profile]["gate"]["message"])
+        accepted = eligible_profiles("nt-x86_64", True)
+        for profile in PROFILES:
+            self.assertTrue(accepted[profile]["gate"]["allowed"])
 
 
 class EngineRefusal(unittest.TestCase):
-    def _install(self, root: str, profiles: tuple[str, ...], territory: str, acknowledged: bool):
+    def _install(self, root: str, profiles: tuple[str, ...], acknowledged: bool):
         installer = self._installer(root)
         return installer.provision(
             {
@@ -71,7 +65,6 @@ class EngineRefusal(unittest.TestCase):
                 "job_id": "job-1",
                 "payload": {
                     "profiles": list(profiles),
-                    "territory": territory,
                     "acknowledged": acknowledged,
                     "models_directory": root,
                 },
@@ -91,15 +84,14 @@ class EngineRefusal(unittest.TestCase):
             session_id="s-1",
         )
 
-    def test_the_engine_refuses_the_restricted_worker(self) -> None:
+    def test_the_engine_refuses_an_unaccepted_worker(self) -> None:
+        # Only the unaccepted request is driven here: an accepted one would go
+        # on to fetch bytes, which no test suite should ever start.
         with tempfile.TemporaryDirectory() as root:
-            for territory in ("romania", "european-union", "european union", ""):
-                for acknowledged in (False, True):
-                    with self.assertRaises(RuntimeGateError) as raised:
-                        self._install(root, ("hunyuan",), territory, acknowledged)
-                    error = raised.exception
-                    code = getattr(raised.exception, "code", "")
-                    self.assertIn(code, ("license_gate", "nothing_eligible"))
+            with self.assertRaises(RuntimeGateError) as raised:
+                self._install(root, ("hunyuan",), False)
+            code = getattr(raised.exception, "code", "")
+            self.assertIn(code, ("license_gate", "nothing_eligible"))
             # Nothing was provisioned: no state file exists for a refused request.
             from sculptr.runtime import read_state
 

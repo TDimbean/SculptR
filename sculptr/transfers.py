@@ -279,9 +279,9 @@ class IntentJournal:
 
         Runner provisioning is pinned the same way models are (URL plus digest),
         but it is not in the model catalog, so it cannot go through `record`.
-        The authorization stored here is the user's own territory and terms
-        declaration; the engine re-reads it and refuses on its own authority, so
-        the client writing this is not what makes the gate safe.
+        The authorization stored here is the user's own acceptance of the
+        upstream notices; the engine re-reads it and refuses on its own
+        authority, so the client writing this is not what makes the gate safe.
         """
         identifier = transfer_id(model_id, pinned)
         existing = self.load(identifier)

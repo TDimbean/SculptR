@@ -17,7 +17,6 @@ from sculptr.runtime import (
     journal_entries,
     license_gate,
     plan,
-    territory_of,
 )
 from sculptr.runtime_manifest import ARTIFACTS, PROFILES, artifact_identity, platform_key
 
@@ -63,7 +62,7 @@ class SharedBytes(unittest.TestCase):
 class Estimates(unittest.TestCase):
     def test_unknown_sizes_never_fake_a_percentage(self) -> None:
         for platform in runtime_manifest.PLATFORMS:
-            values = estimate(platform, "united-states", True)
+            values = estimate(platform, True)
             known = 0
             unknown = 0
             for entry in ARTIFACTS[platform]:
@@ -78,48 +77,37 @@ class Estimates(unittest.TestCase):
             self.assertEqual(values["unknown_sizes"], unknown)
 
     def test_blocked_profile_shows_instead_of_installing(self) -> None:
-        blocked = estimate("nt-x86_64", "romanian-region", False)
+        blocked = estimate("nt-x86_64", False)
         self.assertTrue(blocked["blocked_profiles"])
 
 
-class Territory(unittest.TestCase):
-    def test_territory_maps_the_union(self) -> None:
-        self.assertEqual(territory_of("romania"), "european-union")
-        self.assertEqual(territory_of(""), "")
-        self.assertEqual(territory_of("nonsense"), "nonsense")
-
-    def test_gate_refuses_without_anything_being_guessed(self) -> None:
+class NoticeGate(unittest.TestCase):
+    def test_gate_refuses_until_the_notice_is_accepted(self) -> None:
         rule = "tencent-hunyuan-community"
-        undeclared = license_gate(rule, "", False)
-        self.assertFalse(undeclared["allowed"])
-        self.assertEqual(undeclared["reason"], "territory_not_declared")
-        excluded = license_gate(rule, "european-union", True)
-        self.assertFalse(excluded["allowed"])
-        self.assertEqual(excluded["reason"], "territory_excluded")
-        unacknowledged = license_gate(rule, "united-states", False)
-        self.assertFalse(unacknowledged["allowed"])
-        self.assertEqual(unacknowledged["reason"], "acknowledgement_required")
-        self.assertTrue(license_gate(rule, "united-states", True)["allowed"])
+        unaccepted = license_gate(rule, False)
+        self.assertFalse(unaccepted["allowed"])
+        self.assertEqual(unaccepted["reason"], "acknowledgement_required")
+        self.assertIn("accept", unaccepted["message"])
+        self.assertTrue(license_gate(rule, True)["allowed"])
 
     def test_permissive_code_license_never_grants_weight_rights(self) -> None:
-        # The gate covers adapter CODE only; weights are registered separately
-        # and this rule can never make them fetchable. What the gate does prove
-        # is that a permissive rule is never territory-blocked, while the user
-        # still has to accept the stated terms.
+        # The rule covers adapter CODE only; weights are registered separately
+        # and no rule here can make them fetchable. What this proves is that
+        # even a permissive notice still needs the user's own acceptance.
         hi3d_rule = PROFILES["hi3d"]["license_rule"]
         self.assertEqual(hi3d_rule, "mit")
-        unacknowledged = license_gate(hi3d_rule, "european-union", False)
-        self.assertFalse(unacknowledged["allowed"])
-        self.assertEqual(unacknowledged["reason"], "acknowledgement_required")
-        self.assertTrue(license_gate(hi3d_rule, "european-union", True)["allowed"])
+        unaccepted = license_gate(hi3d_rule, False)
+        self.assertFalse(unaccepted["allowed"])
+        self.assertEqual(unaccepted["reason"], "acknowledgement_required")
+        self.assertTrue(license_gate(hi3d_rule, True)["allowed"])
 
-    def test_territory_blocks_only_the_blocked_profile(self) -> None:
-        eligible = eligible_profiles("nt-x86_64", "european-union", True)
+    def test_one_acceptance_opens_every_eligible_profile(self) -> None:
+        # One installation box: the same acceptance opens every worker whose
+        # rule exists, so the card never offers a per-worker licensing choice.
+        eligible = eligible_profiles("nt-x86_64", True)
         self.assertIn("hi3d", eligible)
         self.assertIn("hunyuan", eligible)
-        self.assertTrue(eligible["hi3d"]["gate"]["allowed"])
-        self.assertFalse(eligible["hunyuan"]["gate"]["allowed"])
-        self.assertEqual(eligible["hunyuan"]["gate"]["reason"], "territory_excluded")
+        self.assertTrue(all(info["gate"]["allowed"] for info in eligible.values()))
 
     def test_platform_key_matches_manifest_keys(self) -> None:
         self.assertEqual(platform_key("nt", "AMD64"), "nt-x86_64")

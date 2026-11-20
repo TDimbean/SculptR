@@ -312,14 +312,6 @@ def _draw_job_card(layout, job_id, title):
         detail_row.label(text=detail, icon="ERROR" if status == "failed" else "INFO")
 
 
-def _runner_declared_territory(settings) -> str:
-    """'' for the not-declared enum value: a Blender enum cannot hold an empty
-    value, and the gate reads '' as "the user never declared" — a declaration
-    word must not reach the gate as if it were a region."""
-    value = str(getattr(settings, "runner_territory", "not-declared"))
-    return "" if value == "not-declared" else value
-
-
 def _runner_job(settings):
     """The provisioning job to render: the last one submitted, else the newest
     runtime_* job in the snapshot. The fallback keeps an interrupted install
@@ -348,17 +340,15 @@ def _draw_runner_card(layout, context):
     """
     settings = context.scene.sculptr
     models_root = get_models_directory(context)
-    territory = _runner_declared_territory(settings)
     acknowledged = bool(settings.runner_terms_acknowledged)
 
     box = layout.box()
     header = box.row()
     header.label(text="Runner")
-    # The declaration the install button sends is stated on the card itself:
-    # the engine re-checks it, so these rows show which statement the next
-    # click carries instead of hiding it inside the operator.
+    # The acceptance the install button sends is stated on the card itself: the
+    # engine re-checks it, so these rows show which statement the next click
+    # carries instead of hiding it inside the operator.
     declaration = box.row(align=True)
-    declaration.prop(settings, "runner_territory", text="Territory")
     declaration.prop(
         settings, "runner_terms_acknowledged", text="Accept terms", toggle=True
     )
@@ -449,7 +439,7 @@ def _draw_runner_card(layout, context):
         )
         return
 
-    view = runner_view(models_root, territory, acknowledged)
+    view = runner_view(models_root, acknowledged)
     profiles_view = read_field(view, "profiles", {}) or {}
     # Availability is decided against the host the panel runs on, the same key
     # the engine derives for provisioning; a persisted state may predate this
@@ -468,7 +458,7 @@ def _draw_runner_card(layout, context):
                 icon="ERROR",
             )
         else:
-            estimate = runner_estimate(host_platform, territory, acknowledged)
+            estimate = runner_estimate(host_platform, acknowledged)
             blocked = tuple(read_field(estimate, "blocked_profiles", ()) or ())
             unknown = int(read_field(estimate, "unknown_sizes", 0) or 0)
             text = (
@@ -480,7 +470,7 @@ def _draw_runner_card(layout, context):
             if blocked:
                 text += (
                     f"; {len(blocked)} of {len(profiles_view)} profiles blocked "
-                    "until your declaration clears them"
+                    "until you accept the license terms"
                 )
             # Only size-pinned artifacts count in the number; unannounced
             # transfers are counted separately, never invented into the total.

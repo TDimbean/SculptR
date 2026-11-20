@@ -448,15 +448,14 @@ class BridgeClient:
                     # dies mid-submit, the next engine still knows what was asked.
                     command["transfer_id"] = intent["transfer_id"]
             if action.startswith("runtime_"):
-                # The declaration travels in one shape only, so the engine's
-                # gate reads a stated territory instead of guessing an absent one.
+                # The acceptance travels in one shape only, so the engine's gate
+                # reads a stated acceptance instead of guessing an absent one.
                 declaration = dict(values.get("payload") or {})
-                for key in ("profiles", "territory", "acknowledged"):
+                for key in ("profiles", "acknowledged"):
                     if key in values:
                         declaration[key] = values[key]
                 command["payload"] = {
                     "profiles": [str(name) for name in (declaration.get("profiles") or ())],
-                    "territory": str(declaration.get("territory") or ""),
                     "acknowledged": bool(declaration.get("acknowledged")),
                 }
                 if action == "runtime_install":
@@ -464,7 +463,7 @@ class BridgeClient:
                     if intent:
                         # Durable before the command file exists: if Blender dies
                         # mid-click, the next engine still knows what was asked and
-                        # under which declaration.
+                        # under which acceptance.
                         command["transfer_id"] = intent["transfer_id"]
             _atomic_json(self._session / "commands" / f"{job_id}.json", command)
             self._pending[job_id] = {
@@ -703,7 +702,7 @@ class BridgeClient:
             return None
 
     def _record_runner_intent(self, declaration: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Persist the runner request plus the user's declaration before any command file."""
+        """Persist the runner request plus the user's acceptance before any command file."""
         profiles = tuple(declaration.get("profiles") or ())
         if not profiles:
             return None
@@ -713,11 +712,7 @@ class BridgeClient:
             return intents.request_pinned(
                 RUNNER_MODEL_ID,
                 pinned,
-                authorization={
-                    "territory": str(declaration.get("territory") or ""),
-                    "acknowledged": bool(declaration.get("acknowledged")),
-                    "declared_by": "user",
-                },
+                authorization={"acknowledged": bool(declaration.get("acknowledged"))},
             )
         except (JournalError, ValueError) as error:
             # Without the intent the engine still honours the command's own

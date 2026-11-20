@@ -1,7 +1,7 @@
-"""Runner plan, eligibility and status views shared by the UI and the engine.
+"""Runner plan, license notices and status views shared by the UI and the engine.
 
 This module owns no transport and no subprocess: it decides *what* may be
-provisioned (license/territory gate, platform manifest) and reports *what is
+provisioned (the notice gate, the platform manifest) and reports *what is
 there* (the state the engine persisted). Provisioning itself lives in
 ``sculptr/engine/runtime_setup.py`` so nothing heavy ever runs on Blender's
 main thread.
@@ -44,179 +44,40 @@ def _license_rule(key: str) -> dict:
     return LICENSES.get(key, {})
 
 
-# The license speaks in territories, not countries. A user who declares a
-# country must not be read as "some other place": membership is data, and the
-# three territories the Hunyuan agreement excludes are enumerated here so a
-# declared country resolves to the governed territory instead of slipping past
-# the gate. Unknown declarations stay unknown — they are never guessed into
-# either bucket.
-TERRITORY_MEMBERSHIP = {
-    "albania": "european-union",
-    "andorra": "european-union",
-    "armenia": "european-union",
-    "australia": "other",
-    "azerbaijan": "european-union",
-    "belarus": "european-union",
-    "belgium": "european-union",
-    "bosnia": "european-union",
-    "brazil": "other",
-    "bulgaria": "european-union",
-    "canada": "other",
-    "china": "other",
-    "croatia": "european-union",
-    "cyprus": "european-union",
-    "czechia": "european-union",
-    "denmark": "european-union",
-    "egypt": "other",
-    "estonia": "european-union",
-    "e-swatinis": "european-union",
-    "finland": "european-union",
-    "france": "european-union",
-    "georgia": "european-union",
-    "germany": "european-union",
-    "greece": "european-union",
-    "hungary": "european-union",
-    "iceland": "european-union",
-    "india": "other",
-    "ireland": "european-union",
-    "israel": "other",
-    "italy": "european-union",
-    "japan": "other",
-    "jordan": "other",
-    "kazakhstan": "european-union",
-    "kosovo": "european-union",
-    "latvia": "european-union",
-    "lebanon": "other",
-    "liechtenstein": "european-union",
-    "lithuania": "european-union",
-    "luxembourg": "european-union",
-    "malta": "european-union",
-    "mexico": "other",
-    "monaco": "european-union",
-    "montenegro": "european-union",
-    "morocco": "other",
-    "netherlands": "european-union",
-    "new zealand": "other",
-    "north macedonia": "european-union",
-    "norway": "european-union",
-    "pakistan": "other",
-    "philippines": "other",
-    "poland": "european-union",
-    "portugal": "european-union",
-    "qatar": "other",
-    "republic of macedonia": "european-union",
-    "romania": "european-union",
-    "russia": "european-union",
-    "san marino": "european-union",
-    "saudi arabia": "other",
-    "serbia": "european-union",
-    "singapore": "other",
-    "slovakia": "european-union",
-    "slovenia": "european-union",
-    "south africa": "other",
-    "south korea": "south-korea",
-    "korea, south": "south-korea",
-    "south-africa": "other",
-    "korea, north": "other",
-    "spain": "european-union",
-    "sri lanka": "other",
-    "sweden": "european-union",
-    "switzerland": "european-union",
-    "syria": "other",
-    "thailand": "other",
-    "turkey": "european-union",
-    "turkmenistan": "european-union",
-    "ukraine": "european-union",
-    "united arab emirates": "other",
-    "united kingdom": "united-kingdom",
-    "kingdom of great britain": "united-kingdom",
-    "great britain": "united-kingdom",
-    "england": "united-kingdom",
-    "scotland": "united-kingdom",
-    "wales": "united-kingdom",
-    "united states": "other",
-    "united-states": "other",
-    "usa": "other",
-    "uzbekistan": "other",
-    "vatican city": "european-union",
-    "viet nam": "other",
-}
+def license_gate(rule_key: str, acknowledged: bool) -> dict:
+    """Decide whether one upstream notice permits provisioning right now.
 
-
-def territory_of(declared: str) -> str:
-    """Normalise the territory the user declared ('' when never declared)."""
-    text = str(declared or "").strip().lower()
-    if not text:
-        return ""
-    # A declaration already naming a governed territory stays as it is.
-    if text in {"european-union", "united-kingdom", "south-korea", "other", "not-declared"}:
-        return "" if text == "not-declared" else text
-    return TERRITORY_MEMBERSHIP.get(text, text)
-
-
-def license_gate(rule_key: str, territory: str, acknowledged: bool) -> dict:
-    """Decide whether one license rule permits fetching for this user.
-
-    There is no bypass path here on purpose. An excluded territory (Romania is
-    inside the European Union, which the Tencent Hunyuan community agreements
-    exclude) blocks the artifact and explains why; an unknown territory blocks
-    it too, because authorisation cannot be granted against an unstated
-    jurisdiction.
+    The rule states a notice, never a region: a restricted artifact is
+    provisioned only once the user has accepted the notice that travels with
+    the answer, and the notice itself -- name, link and note -- is what the
+    card shows them. Upstream access controls (a gated repository, an
+    authentication wall, a source that went away) belong to the source that
+    serves the bytes and come back as ordinary, actionable download errors
+    where the bytes are fetched; nothing here needs to know where anyone is,
+    and nothing here restates a license the model cards already carry.
     """
     rule = _license_rule(rule_key)
-    excluded = tuple(rule.get("territories_excluded", ()))
-    value = territory_of(territory)
-    if not value:
-        return {
-            "allowed": False,
-            "reason": "territory_not_declared",
-            "message": (
-                "This integration is gated. Declare your territory in the Runner settings "
-                f"so the license rule {rule.get('name', rule_key)} can be applied to {rule_key}."
-            ),
-            "license": rule.get("name", rule_key),
-            "license_url": rule.get("url"),
-        }
-    if value in excluded:
-        return {
-            "allowed": False,
-            "reason": "territory_excluded",
-            "message": (
-                f"The {rule.get('name', rule_key)} does not apply in {value.replace('-', ' ')}; "
-                "neither adapter code nor weights may be fetched for this deployment. "
-                + rule.get("note", "")
-            ).strip(),
-            "license": rule.get("name", rule_key),
-            "license_url": rule.get("url"),
-        }
-    if excluded and value not in {"european-union", "united-kingdom", "south-korea", "other"}:
-        # An unrecognised spelling cannot grant rights: "european union" with a
-        # space is not evidence of a permitted jurisdiction, and treating unknown
-        # text as permitted would be a bypass.
-        return {
-            "allowed": False,
-            "reason": "territory_unrecognized",
-            "message": (
-                f"{value!r} is not one of the jurisdictions this rule can decide "
-                "(european-union, united-kingdom, south-korea, other); declare one of them "
-                f"before {rule_key} is considered authorised."
-            ),
-            "license": rule.get("name", rule_key),
-            "license_url": rule.get("url"),
-        }
-    if rule and not acknowledged:
+    if not rule:
+        return {"allowed": True, "reason": "", "message": "", "license": rule_key, "license_url": None}
+    if not acknowledged:
         return {
             "allowed": False,
             "reason": "acknowledgement_required",
             "message": (
                 f"Confirm you accept the {rule.get('name', rule_key)} before {rule_key} "
-                "adapter code is installed."
+                "is installed."
             ),
             "license": rule.get("name", rule_key),
             "license_url": rule.get("url"),
         }
-    return {"allowed": True, "reason": "", "message": "", "license": rule.get("name", rule_key),
-            "license_url": rule.get("url")}
+    return {
+        "allowed": True,
+        "reason": "",
+        "message": "",
+        "license": rule.get("name", rule_key),
+        "license_url": rule.get("url"),
+        "note": rule.get("note", ""),
+    }
 
 
 def plan(platform: str, profile: str) -> tuple[dict[str, Any], ...]:
@@ -290,11 +151,16 @@ def journal_entries(platform: str, profiles: Iterable[str]) -> tuple[dict[str, A
     return tuple(selected)
 
 
-def eligible_profiles(platform: str, territory: str, acknowledged: bool) -> dict:
-    """Which worker profiles may be provisioned for this user right now."""
+def eligible_profiles(platform: str, acknowledged: bool) -> dict:
+    """Which worker profiles may be provisioned right now.
+
+    Eligibility is a manifest question (is there a pinned plan for this
+    platform) plus one notice question (has the user accepted the terms);
+    neither asks anything about a place.
+    """
     result: dict[str, dict] = {}
     for name, profile in PROFILES.items():
-        gate = license_gate(profile["license_rule"], territory, acknowledged)
+        gate = license_gate(profile["license_rule"], acknowledged)
         available = bool(platform and platform in ARTIFACTS)
         result[name] = {
             "name": profile["name"],
@@ -305,7 +171,7 @@ def eligible_profiles(platform: str, territory: str, acknowledged: bool) -> dict
     return result
 
 
-def estimate(platform: str, territory: str, acknowledged: bool) -> dict:
+def estimate(platform: str, acknowledged: bool) -> dict:
     """Network and disk estimate for the one install action, in bytes.
 
     Only artifacts that are both eligible and size-pinned contribute to the
@@ -318,7 +184,7 @@ def estimate(platform: str, territory: str, acknowledged: bool) -> dict:
     blocked: list[str] = []
     seen: set[str] = set()
     for profile in PROFILES:
-        gate = license_gate(PROFILES[profile]["license_rule"], territory, acknowledged)
+        gate = license_gate(PROFILES[profile]["license_rule"], acknowledged)
         if not gate["allowed"]:
             blocked.append(profile)
             continue
@@ -353,14 +219,13 @@ def read_state(models_root):
     return payload if isinstance(payload, dict) else None
 
 
-def status(models_root, territory: str, acknowledged: bool) -> dict:
+def status(models_root, acknowledged: bool) -> dict:
     """Aggregate runner status for the single Runner card in the UI."""
     state = read_state(models_root)
-    profiles = eligible_profiles(
-        (state or {}).get("platform", ""), territory, acknowledged
+    profiles = eligible_profiles((state or {}).get("platform", ""), acknowledged)
+    ready = tuple(
+        name for name, info in (state or {}).get("ready", {}).items() if info.get("healthy")
     )
-    ready = tuple(name for name, info in (state or {}).get("ready", {}).items()
-                  if info.get("healthy"))
     return {
         "version": RUNNER_VERSION,
         "installed": bool(state and state.get("installed_at")),

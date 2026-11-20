@@ -31,30 +31,30 @@ from typing import Any
 MANIFEST_VERSION = 1
 PIN_VERIFIED_ON = "2026-11-19"
 
-# Licenses that gate provisioning. ``territories_excluded`` is read from the
-# license text itself: the Tencent Hunyuan community agreements state that they
-# "DO NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KOREA". A public
-# repository or a permissive code license never grants rights over the weights,
-# so weight rules are kept apart from code rules.
+# Upstream notices attached to what the runner fetches. ``applies_to`` keeps
+# code rules apart from weight rules, because a permissive code license never
+# grants rights over weights. Nothing here decides a region, looks anyone up,
+# or duplicates the model cards: a restricted rule asks the user to accept the
+# notice named right next to it, and the upstream's own access controls --
+# gated repositories, authentication, a source that went away -- stay with the
+# source that serves them and come back as ordinary download errors where the
+# bytes are fetched.
 LICENSES: dict[str, dict[str, Any]] = {
     "tencent-hunyuan-community": {
         "name": "Tencent Hunyuan 3D Community License Agreement",
         "url": "https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE",
         "code_url": "https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2.1/main/LICENSE",
         "applies_to": ("code", "weights"),
-        "territories_excluded": ("european-union", "united-kingdom", "south-korea"),
         "note": (
-            "The agreement is expressly limited to the worldwide territory excluding "
-            "the European Union, United Kingdom and South Korea. It grants no rights in "
-            "those territories, so neither adapter code nor weights may be fetched for "
-            "a user who declares one of them."
+            "The agreement grants no rights outside its own terms, so the terms "
+            "must be accepted before this worker is provisioned. Weight downloads "
+            "stay a separate control on the model cards."
         ),
     },
     "mit": {
         "name": "MIT License",
         "url": "https://github.com/bytedance/Hi3DGen/blob/main/LICENSE",
         "applies_to": ("code",),
-        "territories_excluded": (),
         "note": (
             "MIT covers the adapter code only. Model weights published separately "
             "carry their own access rules and remain a separate download control."

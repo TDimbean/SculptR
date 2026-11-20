@@ -400,15 +400,14 @@ def _runner_busy(context) -> bool:
 def _runner_declaration(settings) -> dict[str, Any]:
     """The licensing facts the engine re-checks against the manifest.
 
-    ``not-declared`` maps to the empty string because a Blender enum cannot
-    hold an empty value, and the gate reads ``""`` as never-declared — a
-    declaration word must not reach the gate as if it were a region. Profiles
-    lists every pinned profile so one installation box provisions everything
-    eligible; per-profile buttons would split one transaction into two.
+    The only licensing fact is the user's own acceptance: nothing here looks
+    anyone up or decides a place, and the engine re-reads it on every runner
+    action, so the UI states intent rather than authority. Profiles lists every
+    pinned profile so one installation box provisions everything eligible;
+    per-profile buttons would split one transaction into two.
     """
     return {
         "profiles": list(RUNNER_PROFILES),
-        "territory": "" if settings.runner_territory == "not-declared" else settings.runner_territory,
         "acknowledged": bool(settings.runner_terms_acknowledged),
     }
 
@@ -418,7 +417,7 @@ class SCULPTR_OT_runtime_action(bpy.types.Operator):
     bl_label = "Runner Action"
     bl_description = (
         "Queue one runner provisioning action: one installation box, its "
-        "controls, and the declared territory/ack the engine re-checks"
+        "controls, and the acceptance the engine re-checks"
     )
 
     action: EnumProperty(

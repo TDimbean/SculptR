@@ -18,8 +18,35 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 09:35 -- session 2026-11-20-rz4c (runner audit + checkpoint commit;
-  the whole runner layer was uncommitted and unlogged, suite green at 117 before the commit)
+- **Last updated:** 2026-11-20 09:56 -- session 2026-11-20-v8wk (objective 1 committed; suite Ran 116,
+  0 failed, 20.2 s; `graphify update .` 1201 nodes / 3313 edges / 62 communities)
+- **Objective 1, territorial policy removed (v8wk):** the runner no longer holds any geographic or
+  policy machinery. Deleted from `sculptr/runtime.py`: `TERRITORY_MEMBERSHIP` (90-entry country table
+  with a mis-keyed `e-swatinis` entry), `territory_of`, and the `territory` argument of
+  `license_gate` / `eligible_profiles` / `estimate` / `status` (now `license_gate(rule_key, acknowledged)`,
+  one boolean). `runtime_manifest.py` LICENSES lost both `territories_excluded` keys and the territory
+  sentences. `properties.py` lost the `runner_territory` EnumProperty (5 items); `ui.py` lost
+  `_runner_declared_territory` and the "Territory" row, and the card now says blocked profiles are
+  "blocked until you accept the license terms"; `bridge.py` payload + `_record_runner_intent`
+  authorization carry only `{"acknowledged": ...}` (the `"declared_by": "user"` marker existed only so
+  a territory could not be guessed); `protocol.py` `_validate_runner` no longer demands a
+  `payload.territory`; `runtime_setup.py provision()` and `RuntimeGateError` speak of the acceptance,
+  and the intent's recorded acceptance is refilled only when absent (a recorded acceptance survives a
+  resume, the same rule as model transfers); `daemon.py` + `transfers.py` comments reworded;
+  `README-2.md:161` paragraph rewritten (gated / authenticated / removed upstreams now documented as
+  ordinary actionable download errors, decided where the bytes are fetched).
+  **Kept, deliberately:** the single user acceptance flag `runner_terms_acknowledged` (payload `acknowledged`)
+  so the upstream notice and its link still travel with every refusal, and the model-level
+  authorization for restricted catalog entries (`catalog.py` `restricted` / `license_url`, the
+  `download_model` `license_authorized` gate) -- both are the user's own statements, not a policy about
+  a place. Tests rewritten, not weakened: `test_runtime_license_gate.py` (NoticeGate 4 + EngineRefusal 2,
+  drives only the unaccepted request so no test can start fetching bytes), `test_runtime_manifest.py`
+  (Territory class -> NoticeGate), `test_runtime_progress.py` authorization + `estimate` arity. The run
+  itself caught one genuine leftover (`test_runtime_progress.py:74` still passed a place to `estimate`).
+  Proof of removal: grep for `territor` (any case) and for `united-states|european|romania|south-korea`
+  across *.py and *.md = no matches. Validation honesty: unit tests only -- no torch installed, no
+  checkpoint fetched, no GPU inference, no mesh export, no Blender panel render.
+  Details: `.handoff/log/2026-11-20-v8wk.md`.
 - **Runner layer audit + checkpoint (rz4c, simplified-runtime spec batch 1):** the unified runner
   existed only as uncommitted files -- `sculptr/runtime.py` (plan/status, 384 lines),
   `sculptr/runtime_manifest.py` (pinned artifacts: uv binary, python-build-standalone CPython,
@@ -29,12 +56,12 @@
   Audit of the spec's open items: the daemon worker seam is ALREADY done -- `daemon.py:1494` passes
   `--env <environment>` and `inference_runner.py:108` consumes it, so a backend cannot import an
   unpinned torch; the runtime progress and state tests exist and pass (117 tests, 0 failed, 20.3 s).
-  Left open, deliberately untouched this batch: the territory-membership gate
-  (`runtime.py:53-219`) still in the runner, one venv per profile instead of one shared
-  environment, `catalog.py` hi3d still pinning `Stable-X/trellis-normal-v0-1`, and no Hunyuan
-  geometry module yet (`BACKEND_MODULES` names only `sculptr_hunyuan_backend` /
-  `sculptr_hi3d_backend`). Nothing validated on hardware: no torch installed, no checkpoint fetched,
-  no GPU inference run.
+  Left open, deliberately untouched that batch: the territory-membership gate
+  (`runtime.py:53-219`) still in the runner (now removed, see v8wk), one venv per profile instead of one
+  shared environment, `catalog.py` hi3d still pinning `Stable-X/trellis-normal-v0-1` (kept per the user:
+  it is Hi3DGen's fine-tuned geometry checkpoint), and no Hunyuan geometry module yet (`BACKEND_MODULES`
+  names only `sculptr_hunyuan_backend` / `sculptr_hi3d_backend`). Nothing validated on hardware: no torch
+  installed, no checkpoint fetched, no GPU inference run.
 - **Folder alert still on (j4vt, T-036):** T-035 fixed the transfer half; the second screenshot (15:08)
   proved a second source in the same boolean. `ui_helpers.has_active_jobs` job clause tested against
   `ACTIVE_STATUSES`, which contains `paused`, and the live root holds 76 job archives of which 7 are
@@ -301,12 +328,17 @@
 
 ### Next actionable step
 
-Remove the runner policy layer (spec: no regional eligibility in the installation or execution
-architecture). Drop `TERRITORY_MEMBERSHIP`, `territory_of`, `license_gate` and the
-territory/acknowledged arguments of `eligible_profiles`, `estimate`, `status` in `sculptr/runtime.py`;
-the `territories_excluded` note fields in `runtime_manifest.py` LICENSES; `runner_territory` and
-`runner_terms_acknowledged` in `properties.py`; and every caller in `bridge.py`, `operators.py`,
-`ui.py`, `engine/protocol.py`, `engine/runtime_setup.py`, `transfers.py`. Delete or rewrite
-`tests/test_runtime_license_gate.py` and the territory assertions in `tests/test_runtime_manifest.py`.
-Keep the model-level license authorization (`catalog.py` restricted entries) and every upstream
-notice/attribution. Then collapse the two profile venvs into one shared environment.
+Objective 1 (territorial policy removed) is DONE and committed. Next, one bounded turn:
+objective 2 -- correct worker interpreter selection and prove isolation. Today `daemon.py` appends
+`--env <environment>` to the worker argv and `sculptr/engine/inference_runner.py` prepends
+`<env>/site-packages` to `sys.path`, which is insufficient: Blender's own interpreter can still resolve
+an unpinned `torch` first. The worker must instead be launched through the environment's own
+interpreter -- `<environment>/Scripts/python.exe` on Windows, `<environment>/bin/python` on Linux, the
+same path the installer already computes as `venv_python` in `_build_environments` -- with no
+`sys.path` surgery, then verified: an unpinned import must fail in a worker and a pinned import must
+resolve inside that environment. After that: objective 3 (one shared environment for compatible
+profiles, isolated environments only for demonstrated dependency conflicts), 4 (standalone Hunyuan
+geometry backend referencing the ComfyUI-native path without depending on it), 5 (real CUDA inference +
+mesh export), 6 (Hi3DGen geometry + normal estimation + foreground segmentation as one installation).
+The unified Runner install box stays intact throughout; model checkpoints stay separately downloadable
+and PyTorch/CUDA/venvs never become separate UI downloads.
