@@ -117,33 +117,49 @@ def environment_interpreter(environment, recorded: str = "", *, os_name: str | N
 
 
 def environment_isolation(environment, payload, *, os_name: str | None = None) -> dict:
-    """Whether a worker's own report says it ran inside one environment.
+    """Whether a worker's own report proves it ran inside one environment.
 
-    ``payload`` carries what the child printed about itself: ``executable`` (the
-    interpreter that ran) and ``sys_path`` (the import search order). The rule is
-    the launcher plus the absence of any foreign package tree -- nothing here
-    looks at where the host sits, and nothing here patches ``sys.path``: a uv
-    venv resolves its own packages, and a hand-prefixed path would only let
-    another tree shadow them.
+    ``payload`` carries what the child printed about itself: ``executable``,
+    ``prefix``, ``base_prefix`` and ``path``. The rules are what a real virtual
+    environment does, observed against a temporary venv in
+    ``tests/test_runner_worker_environment.py`` and not inferred from the flag
+    documentation (lowercase ``-s`` only disables a user-level tree, and a
+    virtual environment's own ``site-packages`` stay reachable with or without
+    it, so no flag rule belongs here):
+
+    * the child must have STARTED as this environment's launcher. That launcher
+      may be a copy or a symlink of the base build -- that is how an
+      environment is built -- so either spelling of the same file is accepted,
+      and an interpreter that never was this launcher is not;
+    * ``prefix`` must be this environment and must differ from
+      ``base_prefix``. That pair is how a virtual environment identifies itself,
+      and it is what a sibling environment, the base interpreter, and a site
+      initialization that was switched off each fail. Import success alone
+      proves nothing: a sibling resolves its own packages perfectly;
+    * no package tree outside the environment may sit in the search order, which
+      is what an injected ``PYTHONPATH`` or a host interpreter puts there.
     """
     root = Path(str(environment)).resolve()
     directory, launcher = environment_launcher(os_name or os.name)
     expected = root / directory / launcher
     problems: list[str] = []
     reported = Path(str(payload.get("executable") or ""))
-    # The launcher may be a symlink or a copy of the base build; what matters is
-    # that the child was started AS this environment's launcher, so either the
-    # reported path is that launcher or both spell the same file. Resolving a
-    # symlink to the base interpreter is not a foreign interpreter: uv installs
-    # the environment's launcher that way.
     if not reported or not (
         reported == expected or reported.resolve() == expected.resolve()
     ):
         problems.append(
             f"ran on {reported or 'nothing reported'}, not the environment launcher {expected}"
         )
+    prefix = Path(str(payload.get("prefix") or ""))
+    if not prefix or prefix.resolve() != root:
+        problems.append(
+            f"the interpreter's own prefix is {prefix or 'not reported'}, not this environment {root}"
+        )
+    base = Path(str(payload.get("base_prefix") or ""))
+    if prefix and base and prefix.resolve() == base.resolve():
+        problems.append("prefix equals base_prefix: the base interpreter, not a virtual environment")
     foreign: list[str] = []
-    for entry in payload.get("sys_path") or ():
+    for entry in payload.get("path") or ():
         candidate = Path(str(entry))
         if candidate.name != "site-packages":
             continue
@@ -154,7 +170,9 @@ def environment_isolation(environment, payload, *, os_name: str | None = None) -
         problems.append(f"import path carries packages from outside: {', '.join(foreign[:3])}")
     return {
         "ok": not problems,
-        "detail": "; ".join(problems) if problems else f"launcher {expected}, no foreign package trees",
+        "detail": "; ".join(problems)
+        if problems
+        else f"launcher {expected}, prefix {root}, no foreign package trees",
     }
 
 

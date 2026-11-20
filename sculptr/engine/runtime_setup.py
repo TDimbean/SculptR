@@ -379,10 +379,17 @@ import json
 import sys
 
 # What the child says about ITSELF: the interpreter that ran it, and the search
-# order it used. Both are read against the environment directory by
-# runtime.environment_isolation, so a wheel stack that is pinned but reachable
-# only through a foreign tree still fails here.
-print(json.dumps({"executable": sys.executable, "sys_path": [entry for entry in sys.path if entry]}))
+# order it used, plus the two prefixes that identify a virtual environment
+# (prefix is this environment, and prefix differs from base_prefix). All four are
+# read against the environment directory by runtime.environment_isolation, so a
+# wheel stack reachable only through a foreign tree, a base interpreter, or a
+# sibling environment still fails here.
+print(json.dumps({
+    "executable": sys.executable,
+    "prefix": sys.prefix,
+    "base_prefix": sys.base_prefix,
+    "path": [entry for entry in sys.path if entry],
+}))
 """
 
 _SPCONV_CODE = """

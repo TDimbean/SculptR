@@ -333,6 +333,17 @@ EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries
   `tests/test_runner_worker_environment.py`, incl. source guards that keep `-I`/`-s`/`--env`/`sys.path[:0]`
   removed). `compileall` exit 0. Not verified: no uv run, no torch installed, no CUDA, no inference, no mesh.
   Details: `.handoff/log/2026-11-20-q7mt.md`.
+- [x] T-043a CORRECTION by measurement (same session, 10:36): the recorded `-I -s` assumption was
+  false. Measured against a real temporary venv + a package installed only inside it + a module only
+  next to the worker script: `-u`, `-E -u`, `-I -s -u` all import the env-only package (lowercase
+  `-s` = user-level trees only), `-S` is what blinds site initialization (`prefix` then equals
+  `base_prefix`), and `-I` drops the SCRIPT DIRECTORY (the real wound: backends sit beside the worker
+  script). `environment_isolation` now decides on launcher + `prefix` + `base_prefix` + foreign-tree
+  scan; `inference_runner._environment_check` mirrors it; `_ISOLATION_CODE` reports all four facts.
+  Source-string guards replaced by 8 behavioural subprocess cases in
+  `tests/test_runner_worker_environment.py` (own launcher, `-S`, `-I`, host interpreter, sibling
+  environment, injected `PYTHONPATH` tree). Suite Ran 124, 0 failed (20.8 s). Details:
+  `.handoff/log/2026-11-20-q7mt.md` (second block).
 - [ ] T-044 objective 3 -- one shared environment for compatible profiles (`envs/<shared>`), isolated
       environments only for a demonstrated dependency conflict; `runtime_manifest.PROFILES` env names
       collapsed, `_build_environments` + `_persist` + `uninstall` follow; rewrite `README-2.md:159`

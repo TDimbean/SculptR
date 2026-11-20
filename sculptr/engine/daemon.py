@@ -1514,13 +1514,17 @@ class EngineDaemon:
             [
                 str(interpreter),
                 # The environment's own launcher is what resolves the pinned
-                # packages, so the worker is deliberately NOT run isolated:
-                # -I/-s would blind exactly that launcher to its own
-                # environment, which is why the worker used to name the
-                # environment and prefix the import path by hand. -u only keeps
-                # progress lines unbuffered. Nothing is injected: the child's
-                # environment is an explicit allowlist that carries no
-                # PYTHONPATH or PYTHONHOME and sets PYTHONNOUSERSITE=1.
+                # packages, and this worker is SCRIPT-based: the backend modules
+                # sit next to this script, and -I drops the script directory, so
+                # the worker cannot run isolated. Measured against a real
+                # virtual environment in tests/test_runner_worker_environment.py:
+                # -I/-s leave the environment's own packages reachable (no sys.path
+                # patch is needed for them) and -S is what removes them, so no
+                # flag rule is assumed here -- the child verifies its own launcher,
+                # prefix and base_prefix instead. -u only keeps progress lines
+                # unbuffered. Nothing is injected: the child's environment is an
+                # explicit allowlist that carries no PYTHONPATH or PYTHONHOME and
+                # sets PYTHONNOUSERSITE=1.
                 "-u",
                 str(runner),
                 "--request",

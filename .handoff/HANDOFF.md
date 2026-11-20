@@ -18,8 +18,30 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 10:13 -- session 2026-11-20-q7mt (T-043 objective 2 committed; suite
-  Ran 126, 0 failed, 21.3 s; `compileall` exit 0; `graphify update .` refreshed)
+- **Last updated:** 2026-11-20 10:36 -- session 2026-11-20-q7mt (T-043 verified by behaviour against a
+  real temporary venv, corrections committed; suite Ran 124, 0 failed, 20.8 s; `compileall` exit 0)
+- **T-043 assumption corrected by measurement (q7mt, same session):** the T-043 note claimed `-I -s`
+  was the wound (a venv launcher blinded to its own `site-packages`). Measured, that is false. A real
+  temporary venv built with stdlib `venv` (no pip, no PyTorch, no CUDA), owning a package installed
+  only inside it plus a module only next to the worker script, shows: `-u`, `-E -u` AND `-I -s -u` all
+  import the env-only package (so `sys.path` patching was never needed for that half -- lowercase
+  `-s` only disables a user-level tree); `-S` is what disables site initialization -- the env-only
+  import then fails and the reported `prefix` collapses onto `base_prefix`; `-I` instead drops the
+  SCRIPT DIRECTORY, so the module beside the worker script stops importing, and the runner's backend
+  modules live next to that script, which is the real reason a script-based worker cannot run isolated.
+  Isolation is now decided from observed identity, not flag lore: `environment_isolation` (and the
+  mirror in `inference_runner._environment_check`) demand launcher + `prefix == environment` +
+  `prefix != base_prefix` + no foreign `site-packages` in `sys.path`; `_ISOLATION_CODE` reports
+  `executable`/`prefix`/`base_prefix`/`path`. The sibling-environment case proves why import success
+  alone proves nothing (a sibling resolves its own package; only the identity refuses it), and a
+  `PYTHONPATH` pointing at a foreign `site-packages` is refused. `tests/test_runner_worker_environment.py`
+  is now behavioural (8 real subprocess cases over a real venv) instead of source-string guards, per
+  the user's correction; the previous string-shape guards were removed, not just softened. Suite
+  124 OK (126 before: -10 string/pure cases, +8 behavioural). Diff: 4 code files (`runtime.py`
+  isolation rules, `runtime_setup.py` probe payload + comment, `daemon.py` worker comment,
+  `inference_runner.py` check + docstring) plus the test module. Still not verified: uv never ran,
+  no torch wheel installed, no CUDA queried, no inference run, no mesh exported -- the venv used is
+  stdlib, not uv; the uv `pyvenv.cfg` path still needs hardware (objective 5).
 - **Objective 2, worker interpreter selection (q7mt, T-043):** the real defect was the FLAGS, not argv[0].
   `daemon._inference` already started the persisted interpreter as argv[0], but with `-I -s` the
   worker's launcher was blinded to its OWN environment (no `site`, no `pyvenv.cfg`), so the venv's

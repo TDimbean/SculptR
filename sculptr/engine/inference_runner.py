@@ -47,22 +47,28 @@ class WorkerEnvironmentMismatch(RuntimeError):
 def _environment_check(env: Path | None) -> dict:
     """Report whether this process really is the environment's own interpreter.
 
-    Nothing here touches ``sys.path``. A uv venv resolves its own packages
-    through its launcher, so the launcher's identity is the fact worth checking:
-    an interpreter that is not ``<environment>/Scripts/python.exe`` (Windows) or
-    ``<environment>/bin/python`` (POSIX) carries whatever packages that machine
-    happens to have, and a pinned checkpoint must never be loaded there. A
-    ``site-packages`` tree that lives outside the environment in the search
-    order is the other half: it means some foreign tree was put ahead of the
-    environment's own.
+    The three facts below are what the behaviour test in
+    ``tests/test_runner_worker_environment.py`` shows a real virtual environment
+    reports, mirrored from ``runtime.environment_isolation`` so the child and the
+    installer agree on one rule:
+
+    * the process started as this environment's launcher (a copy or a symlink of
+      the base build is that launcher, which is how an environment is built);
+    * ``prefix`` is this environment and differs from ``base_prefix``, which is
+      how a virtual environment identifies itself -- import success alone proves
+      nothing, because a sibling environment resolves its own packages;
+    * no ``site-packages`` tree outside the environment sits in the search order.
+
+    Nothing here touches ``sys.path``, and no launcher flag is assumed to do
+    anything: the environment resolves itself through its launcher.
     """
     if env is None:
         raise WorkerEnvironmentMismatch(
             "the worker was started without naming its environment"
         )
     root = Path(str(env)).resolve()
-    launcher = "python.exe" if os.name == "nt" else "python"
     scripts = "Scripts" if os.name == "nt" else "bin"
+    launcher = "python.exe" if os.name == "nt" else "python"
     expected = root / scripts / launcher
     reported = Path(str(sys.executable or ""))
     if not reported or not (
@@ -70,6 +76,17 @@ def _environment_check(env: Path | None) -> dict:
     ):
         raise WorkerEnvironmentMismatch(
             f"this worker runs on {reported or 'nothing reported'}, not the environment launcher {expected}"
+        )
+    prefix = Path(str(sys.prefix or ""))
+    if not prefix or prefix.resolve() != root:
+        raise WorkerEnvironmentMismatch(
+            f"this worker's environment prefix is {prefix or 'not reported'}, not {root}"
+        )
+    base = Path(str(sys.base_prefix or ""))
+    if prefix.resolve() == base.resolve():
+        raise WorkerEnvironmentMismatch(
+            "prefix equals base_prefix: this worker runs on the base interpreter,"
+            " not a virtual environment"
         )
     foreign = [
         str(Path(entry))
@@ -82,7 +99,7 @@ def _environment_check(env: Path | None) -> dict:
         raise WorkerEnvironmentMismatch(
             f"the import path carries packages from outside the environment: {', '.join(foreign[:3])}"
         )
-    return {"executable": str(reported), "environment": str(root)}
+    return {"executable": str(reported), "environment": str(root), "prefix": str(prefix)}
 
 
 def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:

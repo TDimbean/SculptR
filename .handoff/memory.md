@@ -350,13 +350,18 @@
 
 ## 2026-11-20 (session 2026-11-20-q7mt, T-043)
 
-- Root cause of the worker's environment problem was the FLAGS, not argv[0]: `daemon._inference`
-  already started the persisted interpreter, but `-I -s` blinds a venv launcher to its OWN
-  environment (no `site`, no `pyvenv.cfg` read), so `<env>/<lib>/site-packages` never enters the
-  search order -- which is exactly why the code passed `--env` and did `sys.path[:0] = [...]`. The
-  health probes never had that wound (`_probe` uses `-E -u`). DO NOT RE-ADD `-I`, `-s`, `--env` or
-  a `sys.path` patch: the worker must be `<launcher> -u` and let the environment resolve itself.
-  `tests/test_runner_worker_environment.py` guards all four.
+- CORRECTED BY MEASUREMENT (2026-11-20-q7mt, 10:24): the claim below was FALSE. Measured against a
+  real temporary venv (stdlib `venv`, a package installed only inside it, a module only beside the
+  worker script): `-I -s -u`, `-E -u` and `-u` all import the environment's own package -- lowercase
+  `-s` only disables a USER-level tree, and a venv's own `site-packages` stay reachable either way, so
+  the `sys.path[:0]` patch was belt-and-braces, not the cure. Uppercase `-S` is what disables site
+  initialization: the env-only import then fails and the reported `prefix` collapses onto
+  `base_prefix`. What `-I` removes instead is the SCRIPT DIRECTORY -- and the runner's backend modules
+  sit beside the worker script, which is the real reason a script-based worker cannot run isolated.
+  What survives as the rule is identity, not flag lore: launcher + `prefix == environment` +
+  `prefix != base_prefix` + no foreign `site-packages` in the search order. DO NOT RE-ADD `-I`,
+  `-S`, `--env` or a `sys.path` patch, and do not re-argue the flag myth from documentation --
+  `tests/test_runner_worker_environment.py` measures all of it in a real subprocess.
 - Decision: the environment the worker claims is VERIFIED, never injected: hard rule is that the
   child started as `<env>/Scripts/python.exe` (nt) / `<env>/bin/python` (posix); a launcher that is
   a symlink or a copy of the base build passes (uv installs it that way), so `sys.executable`
@@ -377,3 +382,21 @@
   queried, no inference, no mesh exported -- the isolation verdicts are unit-proven against
   synthetic child reports plus source-shape guards; the real uv `pyvenv.cfg` behaviour still needs
   observation on hardware (objective 5).
+
+## 2026-11-20 (session 2026-11-20-q7mt, correction turn 10:23-10:36)
+
+- Observation, not documentation, is now the source of truth for launcher behaviour. Recorded facts
+  from a real temporary venv (host CPython 3.13): venv `prefix` = env root, `base_prefix` = base
+  build; `path` tail = `<env>` then `<env>/Lib/site-packages`; under `-S` both collapse (prefix ==
+  base_prefix, env packages gone). WHY this shape and not flags: the prefix pair is CPython's own
+  virtual-environment identifier, so it also refuses a sibling environment and the base interpreter,
+  which neither the launcher path nor an import attempt can catch (a sibling resolves its own
+  packages and imports perfectly).
+- Decision: behavioural tests replace source-string guards for this rule (user instruction). The
+  string guards that asserted `-I`/`-s`/`--env`/`sys.path[:0]` were absent from source were DELETED,
+  not kept as a weaker belt: absence-in-source proves nothing about resolution, and a real venv
+  subprocess proves the resolution, the import verdict, and the refusal of four foreign identities.
+- Decision: T-044 (shared environment) was NOT started this turn -- the correction consumed the
+  budget. Recorded plainly so the next session does not assume consolidation happened.
+- Boundary repeated: only a stdlib venv was measured. A uv-built environment (`pyvenv.cfg` written by
+  uv, wheels installed by uv) shares CPython's launcher semantics but is unverified end to end here.
