@@ -400,3 +400,55 @@
   budget. Recorded plainly so the next session does not assume consolidation happened.
 - Boundary repeated: only a stdlib venv was measured. A uv-built environment (`pyvenv.cfg` written by
   uv, wheels installed by uv) shares CPython's launcher semantics but is unverified end to end here.
+
+## 2026-11-20 (session 2026-11-20-t4r2, T-044 consolidation 10:43-11:20)
+
+- Decision: an environment is NAMED BY THE STACK IT CARRIES, never by the worker.
+  `runtime.environment_name(profile)` derives `stack-<python>-<cuda>-torch-<build>` from the three
+  PROFILES pins; `environment_groups` collapses profiles that agree. WHY derived and not hand-written:
+  a hand-written name can point two workers at one venv that cannot hold both stacks, and it cannot
+  express what the venv contains; the derived name makes a compatible pair collapse by construction and
+  a re-pin land on a fresh environment instead of mutating one a live worker is using. The old
+  `"env": "hunyuan-v1"` / `"hi3d-v1"` keys were deleted, not renamed.
+- Decision: isolation is kept on EVIDENCE, and the refusal is the guard. Today's pins keep the workers
+  apart because Hi3DGen pins torch 2.4.0+cu124 with `spconv_cu124` 2.3.7 / xformers compiled against
+  that ABI while Hunyuan pins 2.5.1+cu124, and one venv cannot hold two builds of torch -- `uv` would
+  otherwise pick one build for a worker that needs the other. `runtime.pinned_build_conflicts` reads the
+  wheel NAME (`<distribution>-<version>-<tags>.whl`, so `spconv_cu124-2.3.7-...` groups under
+  `spconv_cu124`) and `_build_environments` raises `environment_dependency_conflict` BEFORE uv is asked,
+  so no environment is left holding one of two builds. A test pins that the cross-stack union reports
+  exactly `torch:` and `torchvision:` while each pinned stack alone is clean.
+- Decision: `uninstall` is driven by the DIRECTORY, not by the profile record. WHY: compatible workers
+  now share one directory, so the old per-record loop would delete the same directory twice and name the
+  notice for only one of the workers it serves.
+- Measured, then implemented: `uv venv` over an existing environment exits 2 ("A virtual environment
+  already exists at ...", hint `--clear`), and a marked environment whose launcher was deleted exits 2
+  the same way. So a finished environment is REUSED (a Resume/Repair must not delete a working stack;
+  `_health` still decides its identity) and a marked-but-launcher-less one is CLEARED and recreated,
+  never trusted. WHY this matters: without the rule, a second provisioning pass could not build at all.
+- Decision: the consolidation stayed inside the two existing profiles -- no new model family, no
+  abstraction layer beyond the three pure helpers in `runtime.py` (user constraint). The
+  compatible-collapse behaviour is proven with a FIXTURE profile inside
+  `tests/test_runtime_shared_environment.py` (patched into PROFILES, restored in a `finally`), which is
+  evidence about the rule, not a new production worker.
+- Observation: a real uv-built venv (uv 0.12.1, `pyvenv.cfg` with `home = ...`, `uv = 0.12.1`,
+  `include-system-site-packages = false`) created through the installer's own `_spawn` /
+  `_child_environment` and checked by `runtime.environment_isolation` reports `ok=True`: launcher,
+  `prefix` = env root, no foreign package trees. This closes the q7mt boundary for the identity rule --
+  a uv-written `pyvenv.cfg` behaves like the stdlib venv did.
+- Probe gotchas (fixture quality, NOT product bugs): uv refuses to inspect a COPY of the OS-signed host
+  interpreter (exit status `0xc0000135`, "Failed to inspect Python interpreter from provided path") --
+  an extracted pinned build is a real file so production is unaffected, but probe fixtures must use an
+  unsigned copy such as a uv-created venv launcher with its `pyvenv.cfg` beside it. uv also refuses a
+  hand-made wheel that lacks the `.dist-info` layout: `METADATA`, `WHEEL` (with a parseable
+  `Wheel: 1.0`) and `RECORD` must live under `<dist>-<version>-<tag>.dist-info/`.
+- Hard environment boundary: this sandbox blocks DNS (os error 11003), so uv cannot reach PyPI
+  ("Failed to fetch https://pypi.org/simple/..."). The pinned cu124 wheels, the PyPI pins, the pinned
+  uv 0.13.9 binary and the pinned CPython 3.10.21 build were NEVER run here; the install pass is proven
+  only up to uv's wheel validation for a LOCAL wheel spec. No torch import, no CUDA query, no
+  checkpoint fetch, no mesh export. The GPU exists (nvidia-smi: RTX 3080 Laptop, 16384 MiB) but nothing
+  has imported torch. Objective 5 must run where network is allowed.
+- Dead end: naming environments per worker (`envs/hunyuan-v1`) and iterating uninstall per profile
+  record -- both dropped for the reasons above; do not re-introduce them while consolidating.
+- Pointers: the real-uv evidence lives in the gitignored probes `unsloth-tmp/uv_venv_probe.py`,
+  `unsloth-tmp/uv_env_rules_probe.py`, `unsloth-tmp/uv_build_repro2.py`.

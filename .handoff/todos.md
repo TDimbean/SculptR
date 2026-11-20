@@ -344,7 +344,33 @@ EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries
   `tests/test_runner_worker_environment.py` (own launcher, `-S`, `-I`, host interpreter, sibling
   environment, injected `PYTHONPATH` tree). Suite Ran 124, 0 failed (20.8 s). Details:
   `.handoff/log/2026-11-20-q7mt.md` (second block).
-- [ ] T-044 objective 3 -- one shared environment for compatible profiles (`envs/<shared>`), isolated
-      environments only for a demonstrated dependency conflict; `runtime_manifest.PROFILES` env names
-      collapsed, `_build_environments` + `_persist` + `uninstall` follow; rewrite `README-2.md:159`
-      ("never re-used across workers") when it lands.
+- [x] T-044 objective 3 -- environments consolidated by pinned stack, committed `1d49b7c` at 11:20
+        (session 2026-11-20-t4r2). `runtime_manifest.PROFILES` no longer hand-names an environment:
+        `runtime.environment_name(profile)` derives `stack-<python>-<cuda>-torch-<build>` from the three
+        pins, `environment_groups` groups profiles by it (canonical PROFILES order), and
+        `_build_environments` builds ONE `uv venv` per group with ONE `uv pip install` over the
+        deduplicated union of that group's wheels + PyPI pins, so a shared stack's interpreter, packages
+        and uv cache are created, installed and credited once; every worker of a group reads back the
+        same env/directory/python record, which keeps `daemon._inference` verification free. Today's pins
+        keep the two workers apart ON EVIDENCE (torch 2.5.1+cu124 vs 2.4.0+cu124 with `spconv_cu124` 2.3.7
+        and xformers built for that ABI, cross-checked by `_probe`), and nothing is merged across a
+        conflict: `pinned_build_conflicts` reports two builds of one distribution BEFORE uv runs
+        (`environment_dependency_conflict`), and a test proves the cross-stack union reports exactly
+        `torch:` + `torchvision:` while each stack alone is clean. Measured uv rule implemented while
+        there: `uv venv` over an existing environment exits 2, so a finished environment is REUSED
+        (health still verifies it) and a marked one whose launcher is gone is CLEARED and recreated.
+        `uninstall` follows the directory, so a shared environment is removed once, named for every
+        worker on it; weights and caches stay. `README-2.md` rewritten: derived names in the tree, the
+        "never re-used across workers" sentence replaced by the real rule, the stale second tree pointed
+        at `runner/envs/<stack>`, and the false limitation "runtime environment creation ... not
+        implemented" replaced by the true one. Suite Ran 132, 0 failed (+8 in
+        `tests/test_runtime_shared_environment.py`, real-dir uninstall cases); `compileall` exit 0;
+        graph rebuilt. Hardware evidence: a REAL uv-built venv (uv 0.12.1, `pyvenv.cfg` with
+        `include-system-site-packages = false`) created under the derived name passes
+        `environment_isolation` (`ok=True`, launcher + prefix pair + no foreign trees) -- the q7mt
+        uv/`pyvenv.cfg` boundary for the identity rule is now closed. Still NOT verified: the pinned
+        uv 0.13.9 binary and CPython 3.10.21 build never ran here, the cu124 torch wheels were never
+        transferred or installed, the PyPI pins could not be fetched because this sandbox blocks DNS
+        (uv: "Failed to fetch https://pypi.org/simple/...", os error 11003), the install pass is proven
+        only up to uv's own wheel validation for a LOCAL wheel spec, and no torch import / CUDA query /
+        checkpoint fetch / mesh export has happened (GPU present: RTX 3080 Laptop, 16384 MiB).

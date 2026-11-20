@@ -18,8 +18,43 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 10:36 -- session 2026-11-20-q7mt (T-043 verified by behaviour against a
-  real temporary venv, corrections committed; suite Ran 124, 0 failed, 20.8 s; `compileall` exit 0)
+- **Last updated:** 2026-11-20 11:20 -- session 2026-11-20-t4r2 (T-044 done: compatible stacks share
+  ONE environment, committed `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0;
+  `graphify update .` rebuilt 1252 nodes)
+- **T-044 consolidated by pinned stack (t4r2, 10:43-11:20):** environments are now named BY THE STACK, not
+  by the worker. `runtime_manifest.PROFILES` lost the hand-written `"env"` keys; `runtime.environment_name`
+  derives `stack-<python>-<cuda>-torch-<build>` from the three pins, `environment_groups` collapses
+  profiles that agree in canonical PROFILES order, and `_build_environments` iterates GROUPS: one `uv venv`
+  per environment and ONE `uv pip install` over the deduplicated union of that group's local wheels and
+  PyPI pins, so a shared stack's interpreter, packages and uv cache are created, installed and credited
+  once instead of per worker. Each worker of a group keeps its own health record but reads back the same
+  env/directory/python, so `daemon._inference` still verifies it through `runtime.environment_interpreter`
+  for free. Nothing was merged across an incompatible pin: `runtime.pinned_build_conflicts` reads the
+  wheel file name (`torch-2.5.1+cu124-cp310-...` -> `torch`, `spconv_cu124-2.3.7-...` -> `spconv_cu124`)
+  and `_build_environments` raises `RuntimeSetupError("environment_dependency_conflict")` BEFORE uv runs,
+  so a manifest that asks one environment for two builds of a distribution cannot leave a venv holding
+  one of them. Today's pins keep the two workers apart on evidence -- Hi3DGen torch 2.4.0+cu124 with
+  `spconv_cu124` 2.3.7 / xformers built against that ABI versus Hunyuan 2.5.1+cu124 -- and the test pins
+  that the forbidden cross-stack union reports exactly `torch:` and `torchvision:` while each stack alone
+  reports nothing. Measured uv rule implemented in the same session: `uv venv` over an existing
+  environment exits 2 ("A virtual environment already exists at ...", hint `--clear`), so a finished
+  environment is REUSED (health still decides its identity) and a marked one whose launcher is gone is
+  CLEARED and recreated, never trusted. `uninstall` is now driven by the DIRECTORY, so a shared
+  environment is removed once, its notice names every worker it carries, and a directory outside `envs/`
+  is never touched. README-2.md: derived names in the tree, the "never re-used across workers" sentence
+  replaced by the real rule, the stale `runtime/hunyuan` tree pointed at `runner/envs/<stack>`, and the
+  false limitation "runtime environment creation ... not implemented" replaced with the true one.
+  Evidence: 8 new cases in `tests/test_runtime_shared_environment.py` (pure name/group/refusal cases plus
+  real-directory uninstall cases) and a real uv-built venv (uv 0.12.1, `pyvenv.cfg` with
+  `include-system-site-packages = false`) that passes `environment_isolation` -- the q7mt boundary about
+  uv's `pyvenv.cfg` is now closed for the identity rule.
+  STILL NOT VERIFIED (do not assume otherwise): the pinned uv 0.13.9 binary and CPython 3.10.21 build
+  never ran here; the cu124 torch wheels were never transferred or installed; this sandbox blocks DNS
+  (os error 11003) so uv cannot reach PyPI, and the install pass is proven only up to uv's own wheel
+  validation for a LOCAL wheel spec (uv rejected the hand-made fixture wheel: missing
+  `<dist>-<ver>-<tag>.dist-info/WHEEL` with a parseable `Wheel: 1.0`); no torch import, no CUDA query,
+  no checkpoint fetch, no mesh export. The GPU is present (nvidia-smi: RTX 3080 Laptop, 16384 MiB) but
+  nothing has imported torch -- objective 5 needs a machine where the pinned downloads are allowed.
 - **T-043 assumption corrected by measurement (q7mt, same session):** the T-043 note claimed `-I -s`
   was the wound (a venv launcher blinded to its own `site-packages`). Measured, that is false. A real
   temporary venv built with stdlib `venv` (no pip, no PyTorch, no CUDA), owning a package installed
@@ -381,17 +416,17 @@
 
 ### Next actionable step
 
-Objectives 1 and 2 are DONE and committed. Next, one bounded turn: objective 3 (T-044) --
-consolidate the compatible per-profile environments into ONE shared environment, keeping an isolated
-environment only where a dependency conflict is demonstrated (the spconv/xformers ABI checks against
-the torch build inside `runtime_setup._health` are the evidence that would justify one). Touch
-`runtime_manifest.PROFILES` (the `env` names collapse), `runtime_setup._build_environments` (one
-`uv venv` and one `uv pip install` pass over the union of pinned wheels, still by absolute path and
-still never added to `PATH`), and `_persist` / `uninstall` / `_check` so the persisted
-`profiles.<profile>.python` keeps pointing at the shared launcher -- `daemon._inference` verifies that
-path through `runtime.environment_interpreter`, so a shared environment stays verifiable for free.
-Rewrite the `README-2.md:159` sentence that today claims the pins are "never re-used across workers".
-The unified Runner install box stays one box regardless of how many environments or transfers sit
-behind it; model checkpoints stay separately downloadable and PyTorch/CUDA/venvs never become
-separate UI downloads. Then objective 4 (standalone Hunyuan geometry backend referencing the
-ComfyUI-native path without depending on it), 5 (real CUDA inference + mesh export), 6 (Hi3DGen).
+Objective 3 (T-044) is DONE and committed `1d49b7c` (session 2026-11-20-t4r2; see the Status bullet and
+`log/2026-11-20-t4r2.md` for what consolidated, what was measured, and what is still unproven). The
+unified Runner install box stayed ONE box: no UI file was touched, `ui.py` never enumerates environments,
+checkpoints stay separate downloads, and no venv/wheel/CUDA artifact became a separate UI download.
+
+Next, one bounded turn: objective 4 -- the standalone Hunyuan geometry backend module that references the
+ComfyUI-native path without depending on it, in `sculptr/engine/inference_runner.py` + the adapter the
+manifest names (`runtime_manifest.ADAPTERS`), kept inside the existing two profiles and the existing
+transfer machinery (no new model families, no new abstraction layers). Then objective 5 (real CUDA
+inference + mesh export), whose blockers are now known exactly: the pinned uv 0.13.9 binary and
+CPython 3.10.21 build must actually be downloaded/unpacked, the cu124 torch wheels transferred
+(~2.5 GB each, network required -- this sandbox blocks DNS, os error 11003), and only then can
+`_health`/`_probe` answer the CUDA question on the RTX 3080 Laptop (16384 MiB) that is present here.
+Objective 6 (Hi3DGen) stays last.
