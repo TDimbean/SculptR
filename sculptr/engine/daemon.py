@@ -31,7 +31,7 @@ from typing import Any, Callable
 
 from ..catalog import get_model
 from ..diagnostics import DiagnosticsLog, redact
-from ..process import EXITED, EngineAlreadyRunning, EngineLock, ProcessWatch, set_idle_inhibition
+from ..process import EXITED, EngineAlreadyRunning, EngineLock, ProcessWatch, ReplaceRefused, set_idle_inhibition
 from ..transfers import (
     ACTIVE,
     DISCARDED,
@@ -1852,6 +1852,10 @@ def _failure_code(error: BaseException) -> str:
         return "disk_write"
     if isinstance(error, HubError):
         return "hub_error"
+    if isinstance(error, ReplaceRefused):
+        # Storage trouble, and the answer differs: a file that refuses the write
+        # is not something waiting can fix, while a held handle is.
+        return "disk_write" if error.permanent else "record_locked"
     if isinstance(error, subprocess.SubprocessError):
         return "backend_failed"
     if isinstance(error, OSError):
@@ -1862,7 +1866,7 @@ def _failure_code(error: BaseException) -> str:
 def _failure_phase(error: BaseException) -> str:
     if isinstance(error, ResumeUnsupported):
         return "resume"
-    if isinstance(error, DiskError):
+    if isinstance(error, (DiskError, ReplaceRefused)):
         return "storage"
     if isinstance(error, IntegrityError):
         return "verifying"

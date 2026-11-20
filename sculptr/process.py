@@ -348,29 +348,115 @@ def _pidfd_wait(descriptor: int, timeout: float | None) -> bool:
         return False
 
 
-_REPLACE_TRIES = 10
-_REPLACE_WAIT = 0.02
+# Bounded on both axes: a count AND a wall budget, so a hostile filesystem cannot
+# turn every journal write into a two-second stall. Backoff doubles to a cap.
+_REPLACE_TRIES = max(1, int(os.environ.get("SCULPTR_REPLACE_TRIES", "12")))
+_REPLACE_BASE_WAIT = max(0.0, float(os.environ.get("SCULPTR_REPLACE_BASE_WAIT", "0.01")))
+_REPLACE_MAX_WAIT = max(0.0, float(os.environ.get("SCULPTR_REPLACE_MAX_WAIT", "0.25")))
+_REPLACE_BUDGET = max(0.0, float(os.environ.get("SCULPTR_REPLACE_BUDGET", "2.0")))
+# The rename races documented for Windows: another handle holds the name (an
+# open without `FILE_SHARE_DELETE` blocks a rename or a delete: an indexer, an
+# antivirus pass, a backup agent, the UI reading the same record), the volume is
+# momentarily unavailable, or the file is simply "in use". `replace_atomic`'s own
+# live evidence in this repo is WinError 5 on a journal rename while a reader
+# held the destination, so 5 is in the retriable shape too.
+_RETRYABLE_WINERRORS = frozenset({5, 26, 112, 1168, 1169, 1314})
 
 
-def replace_atomic(temporary: os.PathLike[str] | str, destination: os.PathLike[str] | str) -> None:
+class ReplaceRefused(OSError):
+    """The OS would not swap a finished temp file onto its name.
+
+    `permanent` answers whether retrying could ever help: False means a handle
+    or a volume was in the way and the documented budget ran out (press Retry,
+    or close the reader), True means the file itself refuses the write -- a
+    read-only attribute, an ACL denial, a name that cannot carry the swap.
+    Either way the destination is untouched: a failed swap leaves the previous
+    record exactly where it was, and the caller's own temp cleanup stays the
+    only deletion in the path.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cause: OSError,
+        tries: int,
+        waited_seconds: float,
+        permanent: bool,
+    ) -> None:
+        super().__init__(message)
+        self.cause = cause
+        self.tries = tries
+        self.waited_seconds = waited_seconds
+        self.permanent = permanent
+        self.winerror = getattr(cause, "winerror", None)
+
+
+def _replace_retryable(error: OSError) -> bool:
+    """Would another attempt be a different attempt, or the same refusal again?"""
+    code = getattr(error, "winerror", None)
+    if code is not None:
+        # A code that is not listed refuses the file or the name itself: an
+        # unlisted code must not buy an open-ended wait, so it is reported.
+        return code in _RETRYABLE_WINERRORS
+    # No Windows code: the refusal is a plain permission problem. Retrying it is
+    # still bounded, and the raised cause keeps the errno the reader needs.
+    return isinstance(error, PermissionError)
+
+
+def replace_atomic(
+    temporary: os.PathLike[str] | str,
+    destination: os.PathLike[str] | str,
+    *,
+    tries: int | None = None,
+    budget: float | None = None,
+) -> None:
     """Rename a finished temp file onto its target, tolerating Windows readers.
 
     On Windows a rename fails with `ERROR_ACCESS_DENIED` while any other handle has
     the destination open — even a read-only one, because Python opens files without
     `FILE_SHARE_DELETE`. A download journal must not lose a checkpoint just because
-    the UI was reading the same record, so the rename is retried briefly and only
-    then reported. Anything else (a real permission problem) raises immediately.
+    the UI was reading the same record, so the rename is retried with doubling
+    backoff inside a documented count and a documented wall (`_REPLACE_TRIES`,
+    `_REPLACE_BUDGET`, overridable from the environment) and reported after that.
+    A refusal that names the file itself — a read-only attribute, an ACL, a name
+    that cannot carry the swap — raises immediately instead: waiting over it would
+    turn a permanent failure into a stall no button can fix. Either way the
+    destination is never removed, so the record already on disk survives, and the
+    raise is a `ReplaceRefused` that carries the cause, the tries spent and the
+    waiting spent.
     """
-    last: PermissionError | None = None
-    for attempt in range(_REPLACE_TRIES):
+    attempts = _REPLACE_TRIES if tries is None else max(1, int(tries))
+    wall = _REPLACE_BUDGET if budget is None else max(0.0, float(budget))
+    deadline = time.monotonic() + wall
+    waited = 0.0
+    last: OSError | None = None
+    for attempt in range(attempts):
         try:
             os.replace(temporary, destination)
             return
-        except PermissionError as error:
+        except OSError as error:
             last = error
-            time.sleep(_REPLACE_WAIT * (attempt + 1))
+            if not _replace_retryable(error):
+                break
+            if attempt + 1 >= attempts:
+                break
+            wait = min(_REPLACE_MAX_WAIT, _REPLACE_BASE_WAIT * (2**attempt))
+            if wait <= 0.0 or time.monotonic() + wait > deadline:
+                break
+            time.sleep(wait)
+            waited += wait
     assert last is not None
-    raise last
+    stuck = not _replace_retryable(last)
+    raise ReplaceRefused(
+        f"Could not swap {destination!r}: {last} "
+        f"({'the file itself refuses the write' if stuck else 'held by a handle or an unavailable volume, and the budget ran out'}) "
+        f"after {attempt + 1} tries and {waited:.3f}s of waiting",
+        cause=last,
+        tries=attempt + 1,
+        waited_seconds=waited,
+        permanent=stuck,
+    ) from last
 
 
 class EngineAlreadyRunning(RuntimeError):
@@ -433,7 +519,9 @@ class EngineLock:
                 stream.write(f"{os.getpid()}\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            replace_atomic(temporary, self.pid_path)
+            # Informational, and the engine is already holding the real lock: a
+            # hostile filesystem may not cost this path the full swap budget.
+            replace_atomic(temporary, self.pid_path, tries=2, budget=0.05)
         except OSError:
             pass
 
