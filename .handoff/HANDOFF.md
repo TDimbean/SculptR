@@ -18,9 +18,28 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 11:20 -- session 2026-11-20-t4r2 (T-044 done: compatible stacks share
-  ONE environment, committed `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0;
-  `graphify update .` rebuilt 1252 nodes)
+- **Last updated:** 2026-11-20 12:32 -- session 2026-11-20-k3f7 (T-045 objective 4 increment 1:
+  standalone Hunyuan3D 2.0 geometry backend + 11-case guard landed; suite Ran 143, 0 failed,
+  21.9 s; `compileall` exit 0; graphify updated; committed with this handoff)
+- **Earlier status 11:20 (t4r2):** T-044 done: compatible stacks share ONE environment, committed
+  `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0; `graphify update .` rebuilt 1252 nodes
+- **T-045 objective 4 increment 1 (k3f7, 12:20-12:32):** resumed from the clean tree at
+  `d3659e7` -- the interrupted session left no log, no diff, no partial work (reality checked:
+  `git status` clean, all four 11-20 logs carry summaries). Landed `sculptr/engine/sculptr_hunyuan_backend.py`,
+  the module the launcher's `BACKEND_MODULES` names and that never existed before, so "Backend
+  unavailable" no longer explains a clean runner. Standalone contract: stdlib imports only;
+  geometry runs on the pinned adapter `hunyuan3d_dit`, looked up lazily at call time, absence
+  -> plain refusal `adapter_unavailable`; checkpoint pairing derived from the catalog pins (dit
+  v2-1 <-> vae v2-1, dit v2-mv <-> vae v2-0, both `config.yaml` required on disk, cross pair
+  refused by name); settings bounded (steps<=100, guidance 0.1..20, octree 24..512), unknown
+  keys dropped; progress locating 2 / loading 20 / denoise 85 then the launcher's GLB +
+  containment check. ComfyUI native Hunyuan 2.0 is a reference table (docs URL + repackaged id
+  + checkpoint identity), never imported -- the guard fails on any import root starting with
+  "comfy". Guard `tests/test_hunyuan_geometry_backend.py` 11 cases (stub adapter records the
+  kwargs the backend sends). NOT verified: the real adapter API pin (from_pretrained kwargs,
+  sampling keywords, export_mesh) is deliberately unverified until objective 5 unpacks the
+  adapter; no torch, no CUDA, no fetch, no mesh (DNS still blocked, os error 11003). Details:
+  `log/2026-11-20-k3f7.md` (gitignored, local buffer) + todos T-045 + memory 2026-11-20 k3f7.
 - **T-044 consolidated by pinned stack (t4r2, 10:43-11:20):** environments are now named BY THE STACK, not
   by the worker. `runtime_manifest.PROFILES` lost the hand-written `"env"` keys; `runtime.environment_name`
   derives `stack-<python>-<cuda>-torch-<build>` from the three pins, `environment_groups` collapses
