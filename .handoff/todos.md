@@ -374,3 +374,16 @@ EMERGENCY 2026-11-19 15:07 context limit: runtime.py now maps declared countries
         (uv: "Failed to fetch https://pypi.org/simple/...", os error 11003), the install pass is proven
         only up to uv's own wheel validation for a LOCAL wheel spec, and no torch import / CUDA query /
         checkpoint fetch / mesh export has happened (GPU present: RTX 3080 Laptop, 16384 MiB).
+- [x] T-045 objective 4 increment 1 -- standalone Hunyuan3D 2.0 geometry backend (session 2026-11-20-k3f7,
+        12:20-12:32): `sculptr/engine/sculptr_hunyuan_backend.py` landed as the module the launcher
+        names -- the launcher's `BACKEND_MODULES` import root is the worker script's own directory
+        (`sculptr/engine`), so the file resolves and "Backend unavailable" no longer explains a clean
+        runner. ComfyUI-native Hunyuan 2.0 kept as a reference table (docs + repackaged id + the
+        same checkpoints), never imported; checkpoint pairing derived from the catalog pins, cross
+        pair refused; settings bounded; adapter `hunyuan3d_dit` looked up lazily, absence -> plain
+        refusal `adapter_unavailable`. Guard `tests/test_hunyuan_geometry_backend.py` 11 cases green,
+        suite Ran 143, 0 failed, 21.9 s; `compileall` exit 0; graphify updated. NOT verified: the
+        real adapter API (from_pretrained kwargs, sampling keywords, export_mesh), torch, CUDA,
+        checkpoint fetch, mesh export. Next increment (exact): provision the adapter's import path
+        -- add `hunyuan3d-2` source-archive artifacts to both hunyuan platforms and record ONE
+        decision (site-packages unpack vs `adapters/<name>` + backend resolution) in memory.md.

@@ -452,3 +452,31 @@
   record -- both dropped for the reasons above; do not re-introduce them while consolidating.
 - Pointers: the real-uv evidence lives in the gitignored probes `unsloth-tmp/uv_venv_probe.py`,
   `unsloth-tmp/uv_env_rules_probe.py`, `unsloth-tmp/uv_build_repro2.py`.
+## 2026-11-20 (session 2026-11-20-k3f7, T-045 objective 4 increment 1)
+
+- Decision: ComfyUI's native Hunyuan3D 2.0 path stays a REFERENCE table in the backend
+  (docs.comfy.org URL, Comfy-Org/hunyuan3D_2.0_repackaged, checkpoint identity dit-v2-mv +
+  vae-v2-0) and is never imported. WHY: importing any comfy root would import whatever torch
+  the host carries instead of the pinned cu124 wheel, and the launcher's whole contract is the
+  pinned environment. The guard fails on any import root starting with "comfy" -- do not "wire"
+  ComfyUI in later; keep the identity note.
+- Decision: geometry checkpoint pairing is derived from the catalog pins -- dit `hunyuan3d-dit-v2-1`
+  <-> vae `hunyuan3d-vae-v2-1`, dit `hunyuan3d-dit-v2-mv` <-> vae `hunyuan3d-vae-v2-0` -- both
+  `config.yaml` files must exist on disk, and a DiT without ITS pinned VAE is refused by name,
+  never paired across models. WHY: DiT-against-the-wrong-VAE silently corrupts the mesh; the
+  catalog's "matching VAE" role wording is the invariant.
+- Decision: the adapter is looked up lazily by name (`importlib.import_module("hunyuan3d_dit")`
+  at call time) and absence is a plain refusal `adapter_unavailable`. The upstream call shape
+  (`from_pretrained(base_model=, vae=)`, sampling keywords steps/guidance_scale/octree_resolution/seed/low_vram_grad,
+  `export_mesh`) is a DOCUMENTED PIN for objective 5 -- deliberately unverified until the real
+  adapter is unpacked; do not believe the module can generate until objective 5 checks it.
+- Gotcha: the backend import root is the worker script's own directory (`daemon` runs
+  `inference_runner.py` from `sculptr/engine`, so sys.path[0] = `sculptr/engine`); the module
+  must be a sibling there, not inside a package. Launcher contract: file + `.glb` suffix +
+  containment under `output_directory`, verified by the launcher after `run_action` returns.
+- Dead end: the interrupted session before this one left NOTHING -- clean tree at d3659e7, no
+  log without a summary, no diff, no partial hunyuan backend. Do not hunt for lost hunyuan code.
+- Pointers: new module `sculptr/engine/sculptr_hunyuan_backend.py`; guard `tests/test_hunyuan_geometry_backend.py`
+  (stub adapter records the kwargs the backend sends; 11 cases); hub installs include paths
+  verbatim under the model root (`hub._RemoteFile.local_path` mirrors the manifest), which is
+  why pairing scans directories by NAME (depth 3) instead of a layout guess.

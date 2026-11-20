@@ -416,17 +416,20 @@
 
 ### Next actionable step
 
-Objective 3 (T-044) is DONE and committed `1d49b7c` (session 2026-11-20-t4r2; see the Status bullet and
-`log/2026-11-20-t4r2.md` for what consolidated, what was measured, and what is still unproven). The
-unified Runner install box stayed ONE box: no UI file was touched, `ui.py` never enumerates environments,
-checkpoints stay separate downloads, and no venv/wheel/CUDA artifact became a separate UI download.
+Objective 4 increment 1 (T-045) is DONE (session 2026-11-20-k3f7; backend module + 11-case guard
+committed; see the Status bullet and `log/2026-11-20-k3f7.md` for what was landed and what is
+still unproven). The unified Runner install box stayed ONE box: no UI file was touched, no new
+model family, no new abstraction layer -- two pure helpers plus the module the launcher already
+names.
 
-Next, one bounded turn: objective 4 -- the standalone Hunyuan geometry backend module that references the
-ComfyUI-native path without depending on it, in `sculptr/engine/inference_runner.py` + the adapter the
-manifest names (`runtime_manifest.ADAPTERS`), kept inside the existing two profiles and the existing
-transfer machinery (no new model families, no new abstraction layers). Then objective 5 (real CUDA
-inference + mesh export), whose blockers are now known exactly: the pinned uv 0.13.9 binary and
-CPython 3.10.21 build must actually be downloaded/unpacked, the cu124 torch wheels transferred
-(~2.5 GB each, network required -- this sandbox blocks DNS, os error 11003), and only then can
-`_health`/`_probe` answer the CUDA question on the RTX 3080 Laptop (16384 MiB) that is present here.
-Objective 6 (Hi3DGen) stays last.
+Next, one bounded turn: objective 4 increment 2 -- provision the adapter's import path. Add
+pinned `hunyuan3d-2` source-archive artifacts to both hunyuan profile platforms (depends_on the
+CPython build, target `adapters/hunyuan3d-2`), then record ONE decision before coding it: unpack
+the adapter into `<env>/site-packages` (importable for free, uv-managed) versus keeping the
+`adapters/<name>` target and having the backend resolve it with an identity check (the route the
+hi3dgen artifact implies but never completes). Re-run the runtime suite + the new guards
+afterwards. Then objective 5 (real CUDA inference + mesh export) with its blockers known
+exactly: pinned uv 0.13.9 / CPython 3.10.21 / cu124 wheels need a network-allowed machine (this
+sandbox blocks DNS, os error 11003), and the backend's upstream API pin must be rechecked there
+against the unpacked adapter BEFORE believing it can generate. Objective 6 (hi3d backend,
+Hi3DGen bridge) stays last.
