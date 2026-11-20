@@ -121,6 +121,13 @@ _TRANSFER_STATUS = {
 }
 
 
+# Provisioning lives in its own module so the daemon stays a dispatcher: the
+# runner shares the download engine's journals and reporting, not its HF client.
+from .runtime_setup import RunnerInstaller, RuntimeGateError, RuntimeSetupError
+from ..runtime import read_state as runner_read_state, runner_root
+from ..runtime_manifest import RUNNER_VERSION
+
+
 class RuntimeNotInstalledError(RuntimeError):
     pass
 
@@ -864,6 +871,110 @@ class EngineDaemon:
             self._active_models.add(model_id)
             return True
 
+    def _runtime_lock(self) -> tuple[Path | None, str]:
+        """One installer per models root, enforced by the OS, not by a flag.
+
+        The lock is created atomically (O_EXCL) so two engines, or an engine plus
+        a reopened Blender session, cannot provision the same bytes at once. A
+        lock left behind by a killed process is stale and replaced.
+        """
+        path = runner_root(self.models_directory) / ".installer-lock"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None, "lock_directory_unwritable"
+        for _attempt in range(2):
+            try:
+                handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except OSError:
+                try:
+                    if path.stat().st_mtime > time.time() - 6 * 3600.0:
+                        return None, "install_already_running"
+                    path.unlink()
+                except OSError:
+                    return None, "install_already_running"
+                continue
+            try:
+                os.write(handle, f"{os.getpid()} {time.time()}\n".encode())
+            finally:
+                os.close(handle)
+            return path, ""
+        return None, "install_already_running"
+
+    def _release_runtime_lock(self, path: Path | None) -> None:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # A lock we cannot remove is still owned by the OS; the stale rule
+                # makes the next attempt safe.
+                self.log.event("runtime_lock_stuck", path=str(path), severity="warning")
+
+    def _runtime(self, command: dict[str, Any], writer: JobStateWriter, progress, cancelled) -> None:
+        """Run one runner provisioning transaction through the job's reporting."""
+        job_id = command["job_id"]
+        payload = dict(command.get("payload") or {})
+        profiles = tuple(dict.fromkeys(str(name) for name in (payload.get("profiles") or ())))
+
+        def report(status: str, phase: str, message: str, **counts) -> None:
+            writer.update(status, phase, message, **counts)
+            self._log_progress(job_id, command["action"], phase, int(counts.get("completed_bytes") or 0),
+                               int(counts.get("total_bytes") or 0), message)
+
+        def paused() -> bool:
+            return self._stop.is_set() or self._pause_flags[job_id].is_set()
+
+        installer = RunnerInstaller(self.models_directory, self.intents, self.transfers, self.log, self.nonce)
+
+        if command["action"] == "runtime_status":
+            state = runner_read_state(self.models_directory) or {}
+            if not state:
+                writer.update("failed", "status", "Runner not installed", error_code="runtime_not_installed")
+                return
+            recorded = state.get("profiles") or {}
+            pairs = recorded.items() if isinstance(recorded, dict) else [
+                (entry.get("profile"), entry) for entry in recorded if isinstance(entry, dict)
+            ]
+            ready = [name for name, info in pairs if info.get("healthy")]
+            writer.update(
+                "completed",
+                "status",
+                f"{state.get('runner_version') or RUNNER_VERSION}: ready profiles {', '.join(ready) or 'none'}",
+            )
+            return
+
+        if command["action"] == "runtime_health":
+            results = installer.health(profiles or None)
+            unhealthy = [name for name, info in results.items() if not (info or {}).get("healthy")]
+            if unhealthy:
+                writer.update("failed", "health", f"Health checks failed: {', '.join(unhealthy)}", error_code="runtime_unhealthy")
+            else:
+                writer.update("completed", "health", "Runner health checks passed")
+            return
+
+        lock, reason = self._runtime_lock()
+        if lock is None:
+            writer.update("failed", "lock", "Another runner install is already running", error_code=reason)
+            return
+        try:
+            if command["action"] == "runtime_uninstall":
+                installer.uninstall(report, cancelled)
+                writer.update("completed", "uninstalled", "Runner environments removed")
+                return
+            result = installer.provision(command, report, cancelled, paused)
+            unhealthy = [name for name, info in (result or {}).items() if not (info or {}).get("healthy")]
+            if unhealthy:
+                # Transfer bytes completed; the runner is still not Ready. Claiming
+                # otherwise would advertise support the health checks refused.
+                writer.update(
+                    "failed",
+                    "health",
+                    f"Artifacts installed, health checks failed: {', '.join(unhealthy)}",
+                    error_code="runtime_unhealthy",
+                )
+        finally:
+            self._release_runtime_lock(lock)
+
     def _run_job(self, command: dict[str, Any]) -> None:
         job_id = command["job_id"]
         writer = JobStateWriter(command, self.journal, lambda: self._writers.pop(job_id, None))
@@ -903,6 +1014,10 @@ class EngineDaemon:
                 writer.update("running", "clearing", "Clearing cache")
                 clear_cache(self.models_directory)
                 writer.update("completed", "complete", "Cache cleared")
+            elif str(action).startswith("runtime_"):
+                # One runner transaction; protocol.py already refused anything
+                # outside its own RUNNER_ACTIONS set.
+                self._runtime(command, writer, progress, cancelled)
             else:
                 self._inference(command, writer, cancelled)
         except CancelledError:
@@ -936,6 +1051,23 @@ class EngineDaemon:
                 error_code="license_authorization_required",
             )
             self.log.exception("job_license", fields={"job": job_id, "action": action})
+        except RuntimeGateError as error:
+            # The refusal is the engine's own decision from the declared
+            # territory; the client's word alone never reached this point.
+            writer.update(
+                "failed",
+                "license",
+                redact(str(error)),
+                error_code=f"runner_{getattr(error, 'code', 'gate')}",
+            )
+            self.log.exception("job_runtime_gate", fields={"job": job_id, "action": action})
+        except RuntimeSetupError as error:
+            code = str(getattr(error, "code", "") or "setup")
+            writer.update("failed", "runtime", redact(str(error)), error_code=f"runtime_{code}")
+            self.log.exception(
+                "job_runtime_setup",
+                fields={"job": job_id, "action": action, "error_code": f"runtime_{code}"},
+            )
         except RuntimeNotInstalledError:
             writer.update("failed", "runtime", "Runtime not installed", error_code="runtime_not_installed")
             self.log.exception("job_runtime", fields={"job": job_id, "action": action})
@@ -1320,10 +1452,28 @@ class EngineDaemon:
         if output != outputs and outputs not in output.parents:
             raise ValueError("output_directory must be inside the SculptR outputs directory")
         profile = "hi3d" if action == "enhance_detail" else "hunyuan"
-        runtime = self.models_directory / ".sculptr" / "runtime" / profile
-        interpreter = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        if not interpreter.is_file():
-            raise RuntimeNotInstalledError()
+        # Provisioning owns where each environment lives (`state.json`); the old
+        # fixed `.sculptr/runtime/<profile>` layout is not consulted, so a
+        # repaired or renamed environment can never be picked up by a stale path.
+        state = runner_read_state(self.models_directory) or {}
+        recorded = state.get("profiles") or {}
+        pairs = recorded.items() if isinstance(recorded, dict) else [
+            (entry.get("profile"), entry) for entry in recorded if isinstance(entry, dict)
+        ]
+        info = dict(pairs).get(profile) or {}
+        runtime = Path(str(info.get("directory") or ""))
+        interpreter = Path(str(info.get("python") or ""))
+        if not state.get("runner_version") or not info or not interpreter.is_file():
+            raise RuntimeSetupError(
+                "not_installed",
+                "No provisioned runner environment for this worker profile; "
+                "install the runner first.",
+            )
+        if not info.get("healthy"):
+            raise RuntimeSetupError(
+                "unhealthy",
+                "The runner environment failed its health checks; use Repair on the Runner card.",
+            )
         job_directory = self.models_directory / ".sculptr" / "cache" / "jobs" / command["job_id"]
         job_directory.mkdir(parents=True, exist_ok=True)
         request_path = job_directory / "request.json"
@@ -1352,6 +1502,11 @@ class EngineDaemon:
                 str(request_path),
                 "--state",
                 str(runtime_state),
+                # The worker runs isolated (-I/-s), so a uv venv's site-packages
+                # would otherwise be invisible: the environment is named
+                # explicitly instead of relying on interpreter magic.
+                "--env",
+                str(runtime),
             ],
             cwd=job_directory,
             env=environment,
@@ -1423,12 +1578,15 @@ class EngineDaemon:
             percent = 0
         message = state.get("message") if isinstance(state.get("message"), str) else status.title()
         phase = state.get("phase") if isinstance(state.get("phase"), str) else "backend"
+        # No byte accounting here: an inference pass has no transfer total, and
+        # inventing "x of 100 bytes" would make the UI's byte display lie. The
+        # backend's own percent stays in `percent`, which the client reads as
+        # progress only when a phase really has one.
         writer.update(
             status,
             phase,
             message,
-            completed_bytes=max(0, min(100, percent)),
-            total_bytes=100,
+            percent=percent,
             error_code=state.get("error_code") if isinstance(state.get("error_code"), str) else None,
             output=state.get("output") if isinstance(state.get("output"), str) else None,
         )

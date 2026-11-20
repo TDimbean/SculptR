@@ -27,6 +27,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -38,6 +39,8 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from .runtime import RUNNER_MODEL_ID, journal_entries
+from .runtime_manifest import platform_key
 
 from .catalog import get_model
 from .diagnostics import DEFAULT_BACKUPS, DEFAULT_LOG_BYTES, DiagnosticsLog, rotate_if_needed
@@ -68,6 +71,15 @@ ALLOWED_ACTIONS = frozenset(
         "enhance_detail",
         "clear_cache",
         "shutdown",
+        # Mirrors engine/protocol.py ALLOWED_ACTIONS: the client refuses the
+        # same set the engine accepts, so a stale panel cannot queue a runner
+        # action the engine would then mis-validate.
+        "runtime_install",
+        "runtime_repair",
+        "runtime_update",
+        "runtime_uninstall",
+        "runtime_health",
+        "runtime_status",
     }
 )
 _BOOTSTRAP = (
@@ -435,6 +447,25 @@ class BridgeClient:
                     # Intent is durable *before* the command exists: if Blender
                     # dies mid-submit, the next engine still knows what was asked.
                     command["transfer_id"] = intent["transfer_id"]
+            if action.startswith("runtime_"):
+                # The declaration travels in one shape only, so the engine's
+                # gate reads a stated territory instead of guessing an absent one.
+                declaration = dict(values.get("payload") or {})
+                for key in ("profiles", "territory", "acknowledged"):
+                    if key in values:
+                        declaration[key] = values[key]
+                command["payload"] = {
+                    "profiles": [str(name) for name in (declaration.get("profiles") or ())],
+                    "territory": str(declaration.get("territory") or ""),
+                    "acknowledged": bool(declaration.get("acknowledged")),
+                }
+                if action == "runtime_install":
+                    intent = self._record_runner_intent(command["payload"])
+                    if intent:
+                        # Durable before the command file exists: if Blender dies
+                        # mid-click, the next engine still knows what was asked and
+                        # under which declaration.
+                        command["transfer_id"] = intent["transfer_id"]
             _atomic_json(self._session / "commands" / f"{job_id}.json", command)
             self._pending[job_id] = {
                 "job_id": job_id,
@@ -668,6 +699,31 @@ class BridgeClient:
             # `ValueError` covers a catalog entry with nothing pinned in it.
             self._log_event(
                 "intent_write_failed", model_id=model_id, message=str(error), severity="warning"
+            )
+            return None
+
+    def _record_runner_intent(self, declaration: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Persist the runner request plus the user's declaration before any command file."""
+        profiles = tuple(declaration.get("profiles") or ())
+        if not profiles:
+            return None
+        try:
+            pinned = journal_entries(platform_key(os.name, platform.machine()), profiles)
+            intents = self._require_intents()
+            return intents.request_pinned(
+                RUNNER_MODEL_ID,
+                pinned,
+                authorization={
+                    "territory": str(declaration.get("territory") or ""),
+                    "acknowledged": bool(declaration.get("acknowledged")),
+                    "declared_by": "user",
+                },
+            )
+        except (JournalError, ValueError) as error:
+            # Without the intent the engine still honours the command's own
+            # declaration; it just cannot promise recovery after a restart.
+            self._log_event(
+                "intent_write_failed", runner=",".join(profiles), message=str(error), severity="warning"
             )
             return None
 
@@ -1067,7 +1123,21 @@ def _valid_job_id(value: str) -> bool:
 
 def _job_identity(payload: Mapping[str, Any]) -> dict[str, Any]:
     model_id = payload.get("model_id") or payload.get("model")
-    return {"model_id": str(model_id)} if model_id else {}
+    if model_id:
+        return {"model_id": str(model_id)}
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, (list, tuple)) or not profiles:
+        # An operator may send the declaration nested; identity must see it
+        # either way, or a panel refresh would queue a duplicate installer.
+        nested = payload.get("payload")
+        if isinstance(nested, Mapping):
+            profiles = nested.get("profiles")
+    if isinstance(profiles, (list, tuple)) and profiles:
+        # Runner provisioning is one transaction: the identity is the profile set,
+        # so a second click while it installs maps to the job already running
+        # instead of queueing a second installer for the same bytes.
+        return {"runner": ",".join(sorted(str(name) for name in profiles))}
+    return {}
 
 
 def _normalize_job(

@@ -10,6 +10,7 @@ from .bridge import initialize as initialize_engine
 from .bridge import settings_from_context
 from .catalog import get_model
 from .properties import get_models_directory, get_preferences
+from .runtime_manifest import PROFILES as RUNNER_PROFILES
 from .ui import arm_discard, clear_discard, discard_armed, set_engine_notice
 from .ui_helpers import (
     IN_PROGRESS_STATUSES,
@@ -17,6 +18,7 @@ from .ui_helpers import (
     find_model_state,
     find_transfer,
     format_bytes,
+    iter_jobs,
     normalize_status,
     read_field,
     saved_bytes_label,
@@ -382,6 +384,98 @@ class SCULPTR_OT_cancel_job(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _runner_busy(context) -> bool:
+    """True while a runtime_* job is still writing bytes."""
+    try:
+        snapshot = get_client(context).snapshot() or {}
+    except Exception:
+        return False
+    return any(
+        str(job.get("action", "")).startswith("runtime_")
+        and normalize_status(job.get("status")) in IN_PROGRESS_STATUSES
+        for job in iter_jobs(snapshot)
+    )
+
+
+def _runner_declaration(settings) -> dict[str, Any]:
+    """The licensing facts the engine re-checks against the manifest.
+
+    ``not-declared`` maps to the empty string because a Blender enum cannot
+    hold an empty value, and the gate reads ``""`` as never-declared — a
+    declaration word must not reach the gate as if it were a region. Profiles
+    lists every pinned profile so one installation box provisions everything
+    eligible; per-profile buttons would split one transaction into two.
+    """
+    return {
+        "profiles": list(RUNNER_PROFILES),
+        "territory": "" if settings.runner_territory == "not-declared" else settings.runner_territory,
+        "acknowledged": bool(settings.runner_terms_acknowledged),
+    }
+
+
+class SCULPTR_OT_runtime_action(bpy.types.Operator):
+    bl_idname = "sculptr.runtime_action"
+    bl_label = "Runner Action"
+    bl_description = (
+        "Queue one runner provisioning action: one installation box, its "
+        "controls, and the declared territory/ack the engine re-checks"
+    )
+
+    action: EnumProperty(
+        items=(
+            ("install", "Install", "Download and install the 3D runner"),
+            ("cancel", "Cancel", "Cancel the running runner job"),
+            ("resume", "Resume", "Continue the interrupted runner job"),
+            ("repair", "Repair", "Provision again for unhealthy profiles"),
+            ("update", "Update", "Upgrade the runner to the pinned manifest"),
+            ("uninstall", "Uninstall", "Remove the installed runner environments"),
+            ("status", "Status", "Refresh the runner status"),
+            ("health", "Health", "Re-check the installed runner environments"),
+        ),
+        options={"SKIP_SAVE"},
+    )
+    # Filled by the card for Cancel; falls back to the last submitted runner
+    # job so a keyboard or script caller never has to track ids itself.
+    job_id: StringProperty(default="", options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        settings = context.scene.sculptr
+        if self.action == "cancel":
+            # Cancel is not a provisioning payload: the engine cancels a job
+            # by id through its own channel, and the runner protocol
+            # deliberately has no "runtime_cancel" an arbitrary payload could
+            # smuggle next to the licensing declaration.
+            job_id = self.job_id or str(getattr(settings, "runner_job_id", ""))
+            if not job_id:
+                self.report({"ERROR"}, "No runner job is available to cancel")
+                return {"CANCELLED"}
+            try:
+                get_client(context).cancel(job_id)
+            except Exception as error:
+                _report_bridge_error(self, error, prefix="Cancel failed")
+                return {"CANCELLED"}
+            return {"FINISHED"}
+        if self.action in {"install", "resume"} and _runner_busy(context):
+            # Same reason as the model card: the running job already owns the
+            # bytes, and a second provisioning job would race the first.
+            self.report({"INFO"}, "The runner is already provisioning; saved bytes continue. Nothing new was queued.")
+            return {"FINISHED"}
+        # Resume has no wire action of its own: provisioning is idempotent and
+        # install reopens the same intent journal, so Resume re-issues install
+        # and the durable saved bytes continue instead of restarting.
+        wire_action = "runtime_install" if self.action in {"install", "resume"} else f"runtime_{self.action}"
+        payload = {
+            **_runner_declaration(settings),
+            "models_directory": str(get_models_directory(context)),
+        }
+        try:
+            settings.runner_job_id = _submit(context, wire_action, payload)
+        except Exception as error:
+            _report_bridge_error(self, error, prefix="Could not queue the runner request")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 class SCULPTR_OT_initialize_engine(bpy.types.Operator):
     bl_idname = "sculptr.initialize_engine"
     bl_label = "Start Engine"
@@ -703,6 +797,7 @@ CLASSES = (
     SCULPTR_OT_open_diagnostics,
     SCULPTR_OT_model_action,
     SCULPTR_OT_cancel_job,
+    SCULPTR_OT_runtime_action,
     SCULPTR_OT_initialize_engine,
     SCULPTR_OT_recover_engine,
     SCULPTR_OT_pause_transfer,

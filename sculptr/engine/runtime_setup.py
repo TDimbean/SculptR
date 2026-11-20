@@ -1,0 +1,1084 @@
+"""Provision the pinned runner runtime: one parent transaction, ordered child tasks.
+
+Two rules dominate this module, and both exist because the alternative was
+observed to fail in the field:
+
+* Progress is credited from bytes this process committed to disk, never scraped
+  from the text a child tool prints. A uv/torch terminal progress bar redraws,
+  wraps and reuses lines; parsing it produced plausible-but-false percentages.
+  So every payload is transferred here through the engine's own resumable
+  transport (which reports byte offsets), and local wheels/archives are then
+  installed from disk.
+* The runtime is only announced as usable after health checks ran in a child
+  process. A wheel that downloaded and unpacked can still be ABI-incompatible
+  with the interpreter and torch build it sits next to; "installed" therefore
+  means "extracted", and "ready" means "health checks passed".
+
+Artifacts are shared across worker profiles by verified identity: the same
+pinned URL+digest counts its bytes once, so a plan that lists CPython for two
+profiles credits ~40 MB once, not twice.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import signal
+import shutil
+import subprocess
+import tarfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, MutableMapping
+
+from ..runtime import (
+    RUNNER_DIRECTORY,
+    RUNNER_MODEL_ID,
+    STATE_FILE,
+    eligible_profiles,
+    journal_entries,
+    license_gate,
+    plan,
+    read_state,
+    runner_root,
+)
+from ..runtime_manifest import (
+    ARTIFACTS,
+    PROFILES,
+    RUNNER_VERSION,
+    artifact_identity,
+    platform_key,
+)
+from ..transfers import (
+    ACTIVE,
+    INSTALLED,
+    PAUSED_STATE,
+    QUEUED,
+    VERIFYING,
+    IntentJournal,
+    TransferStateJournal,
+    has_trustworthy_digest,
+    manifest_fingerprint,
+    new_attempt_id,
+    partial_path,
+    staged_path,
+    transfer_id,
+)
+from .hub import (
+    CheckpointError,
+    DiskError,
+    DownloadHooks,
+    HubClient,
+    HubError,
+    IntegrityError,
+    NETWORK_ERRORS,
+    PermanentHTTPError,
+    RetryController,
+    ResumeUnsupported,
+    TransferPaused,
+    ConnectionInterrupted,
+    _close_quietly,
+    _declared_length,
+)
+from ..diagnostics import DiagnosticsLog, redact
+from .protocol import CancelledError, atomic_write_json, contained_path
+from .system import ResourceSampler
+
+# Windows keeps GUI-subsystem handles off child consoles; nothing here may tie a
+# child's lifetime to the Blender process.
+CREATE_NO_WINDOW = 0x08000000
+RUNTIME_SUBPROCESS_TIMEOUT = 120.0
+# A private interpreter must not read a user's site configuration, an inherited
+# virtual environment, or a stray PYTHONPATH: that is the difference between a
+# runner that uses the pinned torch build and one that silently does not.
+_CHILD_ENV_BASE = {
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONHOME": "",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONWARNINGS": "ignore",
+    "PIP_NO_CACHE_DIR": "1",
+}
+
+
+def _host_of(url: str) -> str:
+    """The host a pinned URL answers on, for the pinned-host refusal below."""
+    tail = url.split("://", 1)[-1]
+    return tail.split("/", 1)[0].split("?", 1)[0]
+
+
+# A pinned GitHub release answers on its asset CDN after one documented hop.
+# Listing the CDN explicitly keeps the trust list finite: the digest still
+# verifies the bytes, but an unexpected host stays refused.
+_TRUSTED_RELEASE_CDNS = ("release-assets.githubusercontent.com", "objects.githubusercontent.com")
+
+
+def _pinned_hosts(url: str) -> tuple[str, ...]:
+    """Hosts a pinned URL may answer on: its own host plus the release CDN."""
+    hosts = [_host_of(url)]
+    if hosts[0] in ("github.com", "codeload.github.com", "raw.githubusercontent.com"):
+        hosts += [cdn for cdn in _TRUSTED_RELEASE_CDNS if cdn not in hosts]
+    return tuple(hosts)
+
+
+class RuntimeSetupError(RuntimeError):
+    """Provisioning stopped for a reason the user can act on."""
+
+    def __init__(self, code: str, message: str, *, artifact: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.artifact = artifact
+
+
+@dataclass(frozen=True)
+class _ArtifactRemote:
+    """A pinned absolute URL, shaped like a manifest entry so the transport fits."""
+
+    url: str
+    local_path: str
+    size: int
+    revision: str
+    remote_path: str
+    sha256: str | None = None
+    git_sha1: str | None = None
+    repo_id: str = "pinned-artifact"
+
+
+class ArtifactClient(HubClient):
+    """Reuse of the resumable transport for pinned absolute URLs.
+
+    `HubClient.download` owns the range bookkeeping, the checkpoint/fsync
+    discipline, disk guards, quarantine of an unverifiable prefix and the atomic
+    promotion; only URL construction differs for a pinned artifact, so exactly
+    that one method is overridden and every rule above is inherited, not
+    reimplemented.
+    """
+
+    def __init__(self, hosts: Iterable[str], *, log: DiagnosticsLog | None = None,
+                 socket_timeout: float = 90.0) -> None:
+        super().__init__(
+            endpoint="https://pinned-artifact.invalid",
+            socket_timeout=socket_timeout,
+            log=log,
+        )
+        self._hosts = frozenset(hosts)
+
+    def _connect(self, remote, offset: int, etag: str | None, hooks, controller):
+        headers = {"Accept-Encoding": "identity"}
+        if offset > 0:
+            headers["Range"] = f"bytes={offset}-"
+            if etag and not etag.startswith("W/"):
+                headers["If-Range"] = etag
+        request = urllib.request.Request(str(remote.url), headers=headers)
+        try:
+            response = self._open(request, what=remote.remote_path)
+        except urllib.error.HTTPError as error:
+            return self._http_failure(error, remote, offset, hooks, controller)
+        except NETWORK_ERRORS as error:
+            return self._network_failure(error, remote, offset, hooks, controller)
+        # urllib follows redirects inside open(); the bytes it hands back are
+        # only the pinned artifact when the final answer stayed on a pinned
+        # host, so a hop elsewhere is refused instead of being installed.
+        answered = _host_of(getattr(response, "geturl", lambda: "")())
+        if answered and answered not in self._hosts:
+            self.log_event("host_refused", path=remote.local_path, host=answered)
+            _close_quietly(response)
+            raise RuntimeSetupError(
+                "host_refused",
+                f"{remote.local_path}: the pinned URL answered on {answered}, "
+                "which is not a host this manifest trusts",
+                artifact=remote.local_path,
+            )
+        status = response.status if hasattr(response, "status") else response.code
+        if status in (200, 206):
+            encoding = (response.headers.get("Content-Encoding") or "").strip().lower()
+            if encoding and encoding != "identity":
+                self.log_event("encoding_rejected", path=remote.local_path, encoding=encoding)
+                _close_quietly(response)
+                self._wait(
+                    None, remote, offset, hooks, controller, "encoding_unsupported",
+                    f"Content-Encoding {encoding}",
+                )
+                return None
+            return response
+        if status == 416:
+            return self._unsatisfiable(response, remote, offset, hooks, controller)
+        return self._unexpected_status(response, remote, offset, hooks, controller)
+
+    def announce_size(self, remote) -> int | None:
+        """Ask the pinned host for a Content-Length before crediting any bytes.
+
+        A size the manifest never pinned cannot contribute to a denominator, and
+        inventing one would misreport progress; an unannounced transfer is
+        reported separately by the caller instead.
+        """
+        request = urllib.request.Request(str(remote.url), headers={"Accept-Encoding": "identity"},
+                                         method="HEAD")
+        try:
+            with self._open(request, what=f"size of {remote.remote_path}", timeout=30.0) as response:
+                return _declared_length(response.headers)
+        except (NETWORK_ERRORS, urllib.error.HTTPError):  # type: ignore[name-defined]
+            return None
+
+
+def _child_environment(**extra: str) -> dict[str, str]:
+    """A minimal environment for a child tool.
+
+    Nothing from the user's shell is inherited: an inherited PATH, PYTHONPATH or
+    VIRTUAL_ENV would let the child resolve a torch build that is not the pinned
+    one, which is exactly the failure the brief forbids.
+    """
+    environment = {key: value for key, value in _CHILD_ENV_BASE.items() if value}
+    environment.update({key: value for key, value in extra.items() if value})
+    return environment
+
+
+def _spawn(argv, *, cwd: Path, env: dict[str, str], timeout: float = RUNTIME_SUBPROCESS_TIMEOUT):
+    """Run one child tool to completion, capturing its result.
+
+    The child starts without a console handle on Windows and in its own session
+    on POSIX, so closing or losing Blender cannot end the run; a timeout kills
+    the process group instead of leaving an orphan behind.
+    """
+    popen = subprocess.Popen(
+        [str(item) for item in argv],
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **({"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}),
+    )
+    try:
+        out, err = popen.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name == "nt":
+                popen.kill()
+            else:
+                os.killpg(os.getpgid(popen.pid), signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+        popen.wait(timeout=5.0)
+        raise
+    return popen.returncode, out or "", err or ""
+
+
+def _member_name(name: str) -> str | None:
+    """Refuse an archive member that would write outside its directory."""
+    cleaned = name.replace("\\", "/")
+    if cleaned.startswith("/") or any(part == ".." for part in cleaned.split("/")):
+        return None
+    return cleaned
+
+
+def _extract_zip(archive: Path, destination: Path) -> Path:
+    """Unpack an archive under the runner root, refusing traversal."""
+    destination.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as bundle:
+        for info in bundle.infolist():
+            # A zip entry keeps its unix mode in the upper external_attr bits.
+            # A symlink there is refused because extraction would follow it and
+            # could write outside the destination; traversal names are refused
+            # by the same check.
+            mode = info.external_attr >> 16
+            if _member_name(info.filename) is None or (mode and (mode & 0o170000) == 0o120000):
+                raise RuntimeSetupError(
+                    "archive_unsafe",
+                    f"{archive.name}: member {info.filename} would write outside its directory",
+                    artifact=str(archive),
+                )
+        bundle.extractall(destination)
+    return destination
+
+
+def _extract_tar(archive: Path, destination: Path) -> Path:
+    """Unpack a tar archive under the runner root, refusing traversal."""
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:*") as bundle:
+        members = []
+        for member in bundle.getmembers():
+            if _member_name(member.name) is None or not (
+                member.isreg() or member.isdir() or member.issym()
+            ):
+                raise RuntimeSetupError(
+                    "archive_unsafe",
+                    f"{archive.name}: member {member.name} is not a plain file or directory",
+                    artifact=str(archive),
+                )
+            members.append(member)
+        try:
+            bundle.extractall(destination, members=members, filter="tar")
+        except TypeError:
+            # An interpreter without the extract filter still gets the same
+            # protection: every member name was validated above.
+            bundle.extractall(destination, members=members)
+    return destination
+
+
+def _locate(base: Path, names: tuple[str, ...]) -> Path | None:
+    """Find the real executable inside an unpacked archive tree.
+
+    A python-build-standalone tree ships more than one interpreter-shaped file:
+    `Lib/venv/scripts/nt/python.exe` is only a launcher shim used when seeding a
+    venv, and running it would give the runner a different interpreter than the
+    pinned one. Candidates inside `venv`/`scripts` are therefore never chosen,
+    and a candidate under the archive's `install`/`bin` directory is preferred.
+    """
+    wanted = frozenset(name.lower() for name in names)
+    found = [
+        candidate
+        for candidate in sorted(base.rglob("*"))
+        if candidate.name.lower() in wanted and candidate.is_file() and not candidate.is_symlink()
+    ]
+    real = [
+        candidate
+        for candidate in found
+        if not any(part.lower() in ("venv", "scripts") for part in candidate.parts)
+    ]
+    preferred = [
+        candidate
+        for candidate in real or found
+        if any(part.lower() in ("install", "bin") for part in candidate.parts)
+    ]
+    if preferred:
+        return preferred[0]
+    return real[0] if real else (found[0] if found else None)
+
+
+_TORCH_CODE = """
+import json
+import sys
+import torch
+
+result = {}
+result["python"] = sys.version.split()[0]
+result["torch"] = torch.__version__
+result["cuda_available"] = bool(torch.cuda.is_available())
+if result["cuda_available"]:
+    result["cuda"] = torch.version.cuda
+    result["device"] = torch.cuda.get_device_name(0)
+    left = torch.full((4096,), 2.0, device="cuda", dtype=torch.float32)
+    right = torch.arange(4096, device="cuda", dtype=torch.float32)
+    result["kernel_sum"] = float((left * right).sum().item())
+    result["allocated_bytes"] = int(torch.cuda.memory_allocated())
+    torch.cuda.empty_cache()
+print(json.dumps(result))
+"""
+
+_SPCONV_CODE = """
+import json
+import torch
+import spconv
+
+result = {"spconv": spconv.__version__, "torch": torch.__version__}
+if torch.cuda.is_available():
+    indices = torch.tensor([[0, 0, 0]], dtype=torch.int32, device="cuda")
+    features = torch.randn(1, 1, dtype=torch.float32, device="cuda")
+    tensor = spconv.SparseConvTensor(features, indices, [1, 1, 1], 1)
+    result["tensor_built"] = True
+print(json.dumps(result))
+"""
+
+_XFORMERS_CODE = """
+import json
+import torch
+from xformers.ops import memory_efficient_attention
+
+result = {"xformers": getattr(xformers, "__version__", "unknown")}
+query = torch.randn(1, 8, 4, dtype=torch.float32)
+result["attention_cpu"] = memory_efficient_attention(query, query, query).shape
+if torch.cuda.is_available():
+    device = query.cuda()
+    result["attention_cuda"] = memory_efficient_attention(device, device, device).shape
+print(json.dumps(result))
+"""
+
+_SUPPORT_CODE = """
+import json
+
+result = {
+    "numpy": __import__("numpy", fromlist=["x"]).__version__,
+    "pillow": __import__("PIL", fromlist=["x"]).__version__,
+    "trimesh": __import__("trimesh", fromlist=["x"]).__version__,
+    "huggingface_hub": __import__("huggingface_hub", fromlist=["x"]).__version__,
+}
+print(json.dumps(result))
+"""
+
+
+class RunnerInstaller:
+    """Provision every eligible runner dependency as one parent transaction.
+
+    The child tasks (interpreter, wheels, environments, adapter code, health
+    checks) share one durable transfer id, so a duplicate click, a panel redraw
+    or a reconnect re-enters the same work instead of starting a second copy: an
+    artifact already verified is skipped, a partial keeps its committed bytes,
+    and a healthy runtime is never deleted to make a retry easier.
+    """
+
+    def __init__(self, models_directory, intents, states, log=None, session_id: str = ""):
+        self.models_directory = Path(models_directory)
+        self.root = runner_root(self.models_directory)
+        self.intents = intents
+        self.states = states
+        self.log = log
+        self.session_id = session_id
+
+    def platform(self) -> str:
+        return platform_key(os.name, platform.machine())
+
+    def provision(self, command: Mapping[str, Any], report, cancelled, paused) -> dict:
+        """Run the parent transaction to ready, or raise an actionable error.
+
+        `report(status, phase, message, **counts)` is Blender-marshalled by the
+        caller; this function never touches a UI object, so it can run to
+        completion after Blender closes.
+        """
+        payload = command.get("payload") or {}
+        wanted = tuple(dict.fromkeys(str(name) for name in (payload.get("profiles") or ())))
+        unknown = tuple(name for name in wanted if name not in PROFILES)
+        if unknown:
+            raise RuntimeSetupError(
+                "unknown_profile",
+                f"Unknown worker profile(s): {', '.join(unknown)}. "
+                "Re-open the Runner panel and try the action once more.",
+                artifact=", ".join(unknown),
+            )
+        platform = self.platform()
+        if platform not in ARTIFACTS:
+            raise RuntimeSetupError(
+                "platform_unsupported",
+                f"No pinned manifest for {platform}. The runner supports Windows x64 "
+                "and Linux x86_64 on NVIDIA; nothing was installed.",
+            )
+        territory = str(payload.get("territory") or "")
+        acknowledged = bool(payload.get("acknowledged"))
+        denied: dict[str, dict] = {}
+        for name in wanted:
+            decision = license_gate(PROFILES[name]["license_rule"], territory, acknowledged)
+            if not decision["allowed"]:
+                denied[name] = decision
+        profiles = tuple(name for name in wanted if name not in denied)
+        if denied:
+            # A gated worker is never installed "silently": the refusal is logged
+            # and the card keeps showing it as blocked with the reason.
+            self._log_event(
+                "profiles_skipped_by_gate",
+                skipped=", ".join(denied),
+                note="the gated worker stays unavailable for this user",
+            )
+        if not profiles:
+            if not any(
+                gate["allowed"]
+                for gate in (
+                    license_gate(PROFILES[name]["license_rule"], territory, acknowledged)
+                    for name in PROFILES
+                )
+            ):
+                raise RuntimeGateError(
+                    "nothing_eligible",
+                    "No runner worker can be provisioned for this user; "
+                    "the Runner card lists why each one is blocked.",
+                )
+            reasons = "; ".join(f"{name}: {info['message']}" for name, info in denied.items())
+            raise RuntimeGateError(
+                "license_gate",
+                f"These workers cannot be provisioned for this user: {reasons}",
+                artifact=", ".join(denied),
+            )
+        # One shared builder for the transfer identity: the UI writes the same
+        # entries into the intent journal, and the id both sides agree on comes
+        # from these dicts, so a reconnect re-opens this record instead of
+        # starting a second copy of the same bytes.
+        entries = journal_entries(platform, profiles)
+        identifier = transfer_id(RUNNER_MODEL_ID, entries)
+        intent = self.intents.load(identifier)
+        authorization = intent.get("authorization") or {}
+        if not authorization.get("territory"):
+            # The engine is authoritative: a command that arrives without the
+            # user's declaration cannot pass the gate even if the UI built one.
+            authorization = {"territory": territory, "acknowledged": acknowledged}
+        record = self.states.load(identifier) or self.states.begin(
+            {"transfer_id": identifier, "model_id": RUNNER_MODEL_ID, "authorization": authorization},
+            entries,
+            attempt_id=new_attempt_id(),
+            session_id=self.session_id,
+            state=ACTIVE,
+        )
+        holder = {"record": record}
+        hooks = DownloadHooks(
+            progress=lambda count: self._report_progress(report, holder, "downloading"),
+            checkpoint=self._make_checkpoint(holder),
+            paused=lambda: paused() or cancelled(),
+            state=self._make_state(report, holder),
+            cancelled=cancelled,
+        )
+        installed: dict[str, str] = {}
+        unannounced: list[str] = []
+        for entry in entries:
+            if cancelled():
+                raise CancelledError()
+            local_path = entry["local_path"]
+            state_of_file = holder["record"].get("files", {}).get(local_path, {})
+            if state_of_file.get("installed") or state_of_file.get("verified"):
+                # Idempotent start: a completed package is credited, not fetched
+                # again, and its bytes were already counted from the journal.
+                payload = self._promote(local_path)
+                installed[entry["artifact_id"]] = str(payload)
+                # The unpack is guarded by its own completion marker, so a pass
+                # that died mid-extraction gets its tools back instead of being
+                # told the artifact is already in place while nothing was ever
+                # extracted.
+                self._unpack(entry, payload)
+                continue
+            remote = _ArtifactRemote(
+                url=entry["url"],
+                local_path=local_path,
+                size=int(entry.get("size") or 0),
+                revision=str(entry.get("revision") or ""),
+                remote_path=str(entry["url"].rsplit("/", 1)[-1]),
+                sha256=entry.get("sha256"),
+            )
+            if remote.size <= 0:
+                announced = ArtifactClient(hosts=_pinned_hosts(entry["url"])).announce_size(remote)
+                if announced is None:
+                    unannounced.append(entry["artifact_id"])
+                    self._log_event(
+                        "artifact_without_length",
+                        artifact=entry["artifact_id"],
+                        note="no pinned or announced byte length; profile stays unavailable",
+                    )
+                    continue
+                remote = _ArtifactRemote(
+                    url=entry["url"],
+                    local_path=local_path,
+                    size=int(announced),
+                    revision=str(entry.get("revision") or ""),
+                    remote_path=str(entry["url"].rsplit("/", 1)[-1]),
+                    sha256=entry.get("sha256"),
+                )
+            client = ArtifactClient(
+                hosts=_pinned_hosts(entry["url"]),
+                log=self.log,
+            )
+            client.download(
+                self.root,
+                RUNNER_MODEL_ID,
+                remote,
+                hooks,
+                RetryController(),
+                durable_offset=int(state_of_file.get("offset") or 0),
+                etag=state_of_file.get("etag"),
+                total_bytes=int(holder["record"].get("total_bytes") or 0),
+                completed_bytes=int(holder["record"].get("completed_bytes") or 0),
+                retry_allowed=True,
+                resume_supported=True,
+            )
+            holder["record"] = self.states.mark_file(
+                holder["record"], local_path, verified=True, installed=True
+            )
+            payload = self._promote(local_path)
+            installed[entry["artifact_id"]] = str(payload)
+            self._unpack(entry, payload)
+        if unannounced:
+            raise RuntimeSetupError(
+                "artifact_without_length",
+                "These pinned artifacts publish no byte length, so their transfer "
+                "cannot be measured or completed: " + ", ".join(unannounced)
+                + ". Re-pin the manifest revision against the upstream release.",
+                artifact=", ".join(unannounced),
+            )
+        environments = self._build_environments(report, holder, profiles)
+        health = self._health(report, holder, profiles, environments)
+        self._persist(profiles, environments, health)
+        return {
+            "profiles": profiles,
+            "environments": environments,
+            "health": health,
+            "artifacts": len(entries),
+            "credited_bytes": int(holder["record"].get("completed_bytes") or 0),
+            "total_bytes": int(holder["record"].get("total_bytes") or 0),
+        }
+
+    def _log_event(self, kind: str, **fields: Any) -> None:
+        if self.log is not None:
+            self.log.event(kind, **fields)
+
+    def _report_progress(self, report, holder: Mapping[str, Any], phase: str) -> None:
+        """Report the journal's aggregate, never a scraped tool percentage.
+
+        The count hub hands over is one file's offset; showing that alone would
+        over- or under-state the parent's progress once a shared interpreter or a
+        resumed partial is involved, so the numbers come from the durable
+        aggregate the journal maintains (sum of committed offsets over sum of
+        pinned sizes).
+        """
+        record = holder["record"]
+        report(
+            "downloading",
+            phase,
+            "Transferring runner components",
+            completed_bytes=int(record.get("completed_bytes") or 0),
+            total_bytes=int(record.get("total_bytes") or 0),
+        )
+
+    def _make_checkpoint(self, holder: MutableMapping[str, Any]):
+        def checkpoint(local_path: str, offset: int, etag: str | None) -> None:
+            holder["record"] = self.states.checkpoint(
+                holder["record"], local_path, offset, etag=etag, phase="downloading"
+            )
+
+        return checkpoint
+
+    _STATUS_FOR_STATE = {
+        ACTIVE: "downloading",
+        QUEUED: "queued",
+        VERIFYING: "verifying",
+        INSTALLED: "installed",
+        PAUSED_STATE: "paused",
+    }
+    _STATE_MESSAGE = {
+        ACTIVE: "Transfer running",
+        QUEUED: "Queued",
+        VERIFYING: "Verifying saved bytes",
+        INSTALLED: "Installed",
+        PAUSED_STATE: "Paused — Resume continues with the saved bytes",
+    }
+
+    def _make_state(self, report, holder: MutableMapping[str, Any]):
+        def notice(state: str, code: str | None, message: str, retry_after: float | None) -> None:
+            record = dict(holder["record"])
+            retry = dict(record.get("retry") or {})
+            retry.update(
+                {
+                    "next_attempt_at": (time.time() + retry_after) if retry_after else None,
+                    "last_error_code": code,
+                    "last_error": redact(message)[:400] if message else None,
+                }
+            )
+            record["retry"] = retry
+            holder["record"] = self.states.update(
+                record,
+                retry=retry,
+                phase=state,
+                message=message,
+                error_code=code,
+            )
+            report(
+                self._STATUS_FOR_STATE.get(state, "downloading"),
+                state,
+                message or self._STATE_MESSAGE.get(state, ""),
+                completed_bytes=int(holder["record"].get("completed_bytes") or 0),
+                total_bytes=int(holder["record"].get("total_bytes") or 0),
+                error_code=code,
+            )
+
+        return notice
+
+    def _unpack(self, entry: Mapping[str, Any], archive_path: Path) -> None:
+        """Expand an archive next to its verified payload, once and idempotently.
+
+        The payload file is kept: it is the pinned artifact the digest was
+        proven against, and re-extracting on a retry would mean re-transferring
+        bytes the journal already credited.
+        """
+        if entry["kind"] == "wheel":
+            return
+        destination = Path(str(archive_path) + ".unpacked")
+        # Completion is the marker, not the directory: an interrupted pass can
+        # leave a half-extracted tree, and treating that as done would hand the
+        # runner a tool that was never unpacked.
+        marker = destination / ".sculptr-unpacked"
+        if marker.exists():
+            return
+        if archive_path.name.lower().endswith(".zip"):
+            _extract_zip(archive_path, destination)
+        else:
+            _extract_tar(archive_path, destination)
+        marker.touch()
+
+    def _promote(self, local_path: str) -> Path:
+        """Move the verified staged copy onto the manifest's own path.
+
+        `hub.download` stops at `.staged` because a model install promotes a
+        whole manifest at once; provisioning consumes one artifact before it
+        unpacks it, so that one hop happens here, once and atomically. A re-run
+        finds the final file already in place and credits it without a copy.
+        """
+        final = contained_path(self.root, local_path)
+        if final.is_file() and not final.is_symlink():
+            return final
+        staged = staged_path(self.root, RUNNER_MODEL_ID, local_path)
+        if not staged.is_file() or staged.is_symlink():
+            raise RuntimeSetupError(
+                "artifact_not_staged",
+                f"{local_path}: the verified copy is not staged where the transport left it; "
+                "press Repair to re-provision it",
+                artifact=local_path,
+            )
+        final.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(str(staged), str(final))
+        except OSError as error:
+            raise RuntimeSetupError(
+                "artifact_promotion_failed",
+                f"{local_path}: the verified copy could not be installed: {error}",
+                artifact=local_path,
+            ) from error
+        return final
+
+    def _tools(self, holder: MutableMapping[str, Any]) -> dict[str, Path]:
+        """Absolute paths for the private uv binary and the managed interpreter."""
+        tools: dict[str, Path] = {}
+        for entry in holder["record"].get("manifest") or ():
+            kind = entry.get("kind")
+            local_path = entry.get("local_path")
+            if kind not in ("uv_binary", "python") or not local_path:
+                continue
+            unpacked = Path(str(contained_path(self.root, local_path)) + ".unpacked")
+            if kind == "uv_binary":
+                found = _locate(unpacked, ("uv.exe", "uv"))
+                if found:
+                    tools["uv"] = found
+            else:
+                found = _locate(unpacked, ("python.exe", "python3.10", "python3", "python"))
+                if found and "python" not in tools:
+                    tools["python"] = found
+        return tools
+
+    def _build_environments(self, report, holder: MutableMapping[str, Any], profiles) -> dict:
+        """Create one isolated venv per worker and install its pinned stack.
+
+        uv builds the environment from local wheel paths it is given absolutely,
+        and nothing here is added to a PATH: the runner is reachable only through
+        these absolute interpreter paths, so another Python on the machine can
+        never be selected by accident.
+        """
+        tools = self._tools(holder)
+        if "uv" not in tools or "python" not in tools:
+            missing = "uv" if "uv" not in tools else "the pinned CPython"
+            raise RuntimeSetupError(
+                "tool_missing",
+                f"The private {missing} was not unpacked where the manifest says; "
+                "press Repair to re-provision it.",
+                artifact=missing,
+            )
+        uv = tools["uv"]
+        base_python = tools["python"]
+        cache = self.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        env_environment = _child_environment(UV_CACHE_DIR=str(cache))
+        manifest = tuple(holder["record"].get("manifest") or ())
+        environments: dict[str, dict[str, Any]] = {}
+        for profile in profiles:
+            name = PROFILES[profile]["env"]
+            env_dir = self.root / "envs" / name
+            report("running", "installing", f"Building the {PROFILES[profile]['name']} environment")
+            code, out, err = _spawn(
+                [str(uv), "venv", str(env_dir), "--python", str(base_python)],
+                cwd=self.root,
+                env=env_environment,
+                timeout=RUNTIME_SUBPROCESS_TIMEOUT,
+            )
+            if code != 0:
+                raise RuntimeSetupError(
+                    "environment_failed",
+                    f"uv could not create the isolated environment for {profile}: "
+                    f"{redact(err or out)[:300]}",
+                    artifact=name,
+                )
+            venv_python = env_dir / ("Scripts" if os.name == "nt" else "bin") / (
+                "python.exe" if os.name == "nt" else "python"
+            )
+            if not venv_python.is_file():
+                raise RuntimeSetupError(
+                    "environment_python_missing",
+                    f"The environment for {profile} has no interpreter at {venv_python}; "
+                    "press Repair to rebuild it.",
+                    artifact=name,
+                )
+            wheels = tuple(
+                str(contained_path(self.root, entry["local_path"]))
+                for entry in manifest
+                if entry.get("kind") == "wheel" and profile in (entry.get("profiles") or ())
+            )
+            code, out, err = _spawn(
+                [str(uv), "pip", "install", "--python", str(venv_python), "--link-mode", "copy",
+                 *wheels, *PROFILES[profile].get("pypi_pins", ())],
+                cwd=self.root,
+                env=env_environment,
+                timeout=RUNTIME_SUBPROCESS_TIMEOUT * 4,
+            )
+            if code != 0:
+                raise RuntimeSetupError(
+                    "wheel_install_failed",
+                    f"uv refused the pinned wheels for {profile}: {redact(err or out)[:300]}. "
+                    "The pinned stack is checked against this interpreter; nothing was "
+                    "substituted silently.",
+                    artifact=name,
+                )
+            for optional in PROFILES[profile].get("optional_pypi_pins", ()):
+                code, out, err = _spawn(
+                    [str(uv), "pip", "install", "--python", str(venv_python), optional],
+                    cwd=self.root,
+                    env=env_environment,
+                    timeout=RUNTIME_SUBPROCESS_TIMEOUT,
+                )
+                if code != 0:
+                    self._log_event(
+                        "optional_dependency_skipped",
+                        profile=profile,
+                        spec=optional,
+                        detail=redact(err or out)[:200],
+                    )
+            environments[profile] = {
+                "env": name,
+                "directory": str(env_dir),
+                "python": str(venv_python),
+                "uv": str(uv),
+                "base_python": str(base_python),
+            }
+        return environments
+
+    def _health(self, report, holder, profiles, environments) -> dict:
+        """Run the child-process health checks that decide whether to claim ready."""
+        results: dict[str, dict] = {}
+        for profile in profiles:
+            interpreter = Path(environments[profile]["python"])
+            checks: dict[str, dict] = {}
+            failed: tuple[str, ...] = ()
+            for name in PROFILES[profile].get("health_checks", ()):
+                report("verifying", "verifying", f"Checking {PROFILES[profile]['name']}")
+                if name in ("python", "torch", "cuda"):
+                    if "torch" not in checks:
+                        checks["torch"] = self._probe(interpreter, _TORCH_CODE, "torch")
+                    result = checks["torch"]
+                    if name == "python":
+                        result = {
+                            "ok": bool(result.get("python")),
+                            "detail": f"interpreter reports {result.get('python') or 'nothing'}",
+                        }
+                    elif name == "cuda":
+                        result = {
+                            "ok": bool(result.get("cuda_available")),
+                            "detail": (
+                                f"CUDA {result.get('cuda')} on {result.get('device')}, "
+                                f"kernel allocated {result.get('allocated_bytes')} bytes"
+                                if result.get("cuda_available")
+                                else "torch reports no usable CUDA device"
+                            ),
+                        }
+                elif name in ("spconv", "xformers"):
+                    result = self._probe(
+                        interpreter,
+                        _SPCONV_CODE if name == "spconv" else _XFORMERS_CODE,
+                        name,
+                        cross=torch_version(checks.get("torch")),
+                    )
+                else:
+                    if "support" not in checks:
+                        checks["support"] = self._probe(interpreter, _SUPPORT_CODE, "support")
+                    result = {
+                        "ok": bool(checks["support"].get("ok")),
+                        "detail": checks["support"].get("detail"),
+                    }
+                checks[name] = result
+                if not result.get("ok"):
+                    failed = failed + (name,)
+            results[profile] = {
+                "healthy": not failed,
+                "failed": failed,
+                "checks": checks,
+                "torch": checks.get("torch", {}).get("torch"),
+                "cuda": checks.get("torch", {}).get("cuda"),
+                "cuda_available": checks.get("torch", {}).get("cuda_available"),
+                "device": checks.get("torch", {}).get("device"),
+            }
+        return results
+
+    def _probe(self, interpreter: Path, code: str, kind: str, cross: str | None = None) -> dict:
+        """Run one check in a child process and report what it actually said.
+
+        The child, not this process, imports the stack: the wheels are built for
+        the managed interpreter's ABI, and importing them in Blender's bundled
+        Python would be a different ABI and would also put torch inside Blender,
+        which the brief forbids and which was observed to crash the app.
+        """
+        code_value, out, err = _spawn(
+            [str(interpreter), "-E", "-u", "-c", code],
+            cwd=self.root,
+            env=_child_environment(),
+            timeout=RUNTIME_SUBPROCESS_TIMEOUT,
+        )
+        if code_value != 0 or not out:
+            return {
+                "ok": False,
+                "detail": redact(err or f"child exited {code_value}, no output")[:300],
+                "code": code_value,
+            }
+        payload: dict[str, Any] = {}
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    payload = json.loads(line)
+                except ValueError:
+                    payload = {}
+        if not payload:
+            return {"ok": False, "detail": redact(out)[:300], "code": code_value}
+        ok = bool(payload)
+        detail = ""
+        if kind == "torch":
+            ok = bool(payload.get("torch"))
+            detail = f"torch {payload.get('torch')}; CUDA {payload.get('cuda') or 'not reported'}"
+        elif kind in ("spconv", "xformers"):
+            declared = str(payload.get("torch") or "")
+            if cross and declared and declared.split("+")[0] != cross.split("+")[0]:
+                # A wheel compiled for another torch build is a hard failure, not
+                # a warning: it would import and then crash inside a kernel.
+                return {
+                    "ok": False,
+                    "detail": (
+                        f"{kind} reports torch {declared} against torch {cross}: "
+                        "the pinned wheel and the interpreter stack are ABI-incompatible"
+                    ),
+                }
+            detail = f"{kind} {payload.get(kind)}; torch {declared or cross or 'not reported'}"
+        elif kind == "support":
+            missing = tuple(
+                key
+                for key in ("numpy", "pillow", "trimesh", "huggingface_hub")
+                if not payload.get(key)
+            )
+            ok = not missing
+            detail = f"versions {payload}" if ok else f"missing {', '.join(missing)}"
+        return {"ok": ok, "detail": detail, "payload": payload}
+
+    def _persist(self, profiles, environments, health) -> None:
+        """Persist the runner state atomically, keeping the previous healthy version."""
+        previous = read_state(self.models_directory) or {}
+        carried = previous.get("profiles") or {}
+        merged: dict[str, dict] = {}
+        for profile in profiles:
+            merged[profile] = {
+                "env": environments[profile]["env"],
+                "directory": environments[profile]["directory"],
+                "python": environments[profile]["python"],
+                "healthy": bool(health.get(profile, {}).get("healthy")),
+                "failed": health.get(profile, {}).get("failed", ()),
+                "torch": health.get(profile, {}).get("torch"),
+                "cuda": health.get(profile, {}).get("cuda"),
+                "device": health.get(profile, {}).get("device"),
+                "cuda_available": health.get(profile, {}).get("cuda_available"),
+                "memory_note": PROFILES[profile].get("memory_note"),
+                "version": RUNNER_VERSION,
+            }
+        # A failed upgrade keeps the older healthy environment reachable; nothing
+        # here deletes a runtime that is still working.
+        for profile, info in carried.items():
+            if profile not in merged and info.get("healthy"):
+                merged[profile] = dict(info)
+        payload = {
+            "schema": 1,
+            "version": RUNNER_VERSION,
+            "runner_version": RUNNER_VERSION,
+            "platform": platform_key(os.name, platform.machine()),
+            "profiles": merged,
+            "weights_downloaded": False,
+            "note": (
+                "Provisioning installs the execution environment and pinned adapter code; "
+                "model weights stay under the model-specific download controls."
+            ),
+        }
+        atomic_write_json(self.root / STATE_FILE, payload)
+
+    def health(self, profiles: Iterable[str] | None = None) -> dict:
+        """Re-run health checks against persisted environments and report the truth."""
+        state = read_state(self.models_directory) or {}
+        recorded = state.get("profiles") or {}
+        wanted = tuple(profiles) if profiles else tuple(recorded)
+        results: dict[str, dict] = {}
+        changed = False
+        for profile in wanted:
+            info = dict(recorded.get(profile) or {})
+            interpreter = info.get("python")
+            if not interpreter or not Path(interpreter).is_file():
+                results[profile] = {
+                    "healthy": False,
+                    "failed": ("environment",),
+                    "detail": "environment missing",
+                }
+                changed = True
+                # The persisted claim has to stop saying "healthy" once the
+                # interpreter it named is gone; the next start would otherwise
+                # be refused by a state that still advertises a working card.
+                info.update({"healthy": False, "failed": ("environment",)})
+                recorded[profile] = info
+                continue
+            outcome = self._check((profile,), {profile: {"python": interpreter}})
+            results[profile] = outcome.get(profile, {"healthy": False})
+            if outcome.get(profile, {}).get("healthy") != info.get("healthy"):
+                changed = True
+                info.update({"healthy": outcome[profile].get("healthy"),
+                             "failed": outcome[profile].get("failed", ())})
+                recorded[profile] = info
+        if changed:
+            state["profiles"] = recorded
+            atomic_write_json(self.root / STATE_FILE, state)
+        return results
+
+    def _check(self, profiles, environments) -> dict:
+        """Health checks without UI reporting: the same code path, no progress."""
+        return self._health(lambda *args, **kwargs: None, {}, profiles, environments)
+
+    def uninstall(self, report, cancelled) -> dict:
+        """Explicit removal of runner-owned environments; weights and caches stay.
+
+        Only environment directories are deleted, and only when every profile
+        that used them is being uninstalled: a runtime that is still serving
+        another worker is never removed as a side effect.
+        """
+        state = read_state(self.models_directory) or {}
+        recorded = state.get("profiles") or {}
+        removed: list[str] = []
+        for profile, info in recorded.items():
+            if cancelled():
+                raise CancelledError()
+            directory = info.get("directory")
+            label = PROFILES.get(profile, {}).get("name", profile)
+            if directory:
+                target = Path(directory)
+                if target.parent == self.root / "envs" and target.exists():
+                    report("running", "uninstalling", f"Removing the {label} environment")
+                    shutil.rmtree(target, ignore_errors=True)
+                    removed.append(profile)
+            info["healthy"] = False
+        state["profiles"] = recorded
+        state["runner_version"] = None
+        atomic_write_json(self.root / STATE_FILE, state)
+        return {"removed": removed}
+
+
+class RuntimeGateError(RuntimeSetupError):
+    """A territory or licensing refusal, kept distinct from a technical failure.
+
+    Nothing here is retryable by pressing a button again: the message names the
+    declaration the user has to make, and no code path around this class fetches
+    restricted code or weights for a restricted territory.
+    """
+
+
+def torch_version(record: Mapping[str, Any] | None) -> str | None:
+    """The torch build the interpreter health check reported, for ABI cross-checks."""
+    if not record:
+        return None
+    value = record.get("torch")
+    return str(value) if value else None

@@ -40,11 +40,25 @@ def _write_state(state_path: Path, status: str, phase: str, percent: int, messag
     _atomic_write(state_path, value)
 
 
-def run(request_path: Path, state_path: Path) -> int:
+def _environment_paths(env: Path | None) -> list[str]:
+    """Put a provisioned environment's packages in front of the interpreter's own.
+
+    A uv venv already sees its `site-packages`; this is the belt for the case
+    where the worker runs on the pinned base interpreter instead, so a backend
+    can never fall back to whatever torch happens to be on the machine.
+    """
+    if env is None:
+        return []
+    site_packages = Path(env) / "site-packages"
+    return [str(site_packages)] if site_packages.is_dir() else []
+
+
+def run(request_path: Path, state_path: Path, env: Path | None = None) -> int:
     try:
         request = json.loads(request_path.read_text(encoding="utf-8"))
         action = request["action"]
         module_name = BACKEND_MODULES[action]
+        sys.path[:0] = _environment_paths(env)
         module = importlib.import_module(module_name)
         run_action = getattr(module, "run_action")
         if not callable(run_action):
@@ -89,8 +103,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
+    # Optional: run the worker inside one provisioned environment so a backend
+    # cannot import an unpinned torch that happens to sit on this machine.
+    parser.add_argument("--env", required=False, type=Path)
     arguments = parser.parse_args()
-    return run(arguments.request, arguments.state)
+    return run(arguments.request, arguments.state, arguments.env)
 
 
 if __name__ == "__main__":

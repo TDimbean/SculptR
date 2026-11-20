@@ -129,35 +129,38 @@ Use **Check** to verify installed files. Model status is derived from jobs in th
 > [!NOTE]
 > A model check resolves the pinned repository metadata before verifying local files, so it currently requires network access as well.
 
-### 3. Provision the inference runtimes
+### 3. Provision the inference runner
 
-The engine expects the following layout inside the configured models directory:
+The Models tab shows **one Runner card**, regardless of how many Python environments, wheels, interpreters, or source archives the engine needs underneath. It exposes one installation action and no package-specific buttons:
+
+| Card state | What you see | What you click |
+|---|---|---|
+| Not installed | Estimated network bytes, disk bytes, and a separate count of artifacts whose upstream publishes no byte length | **Download & Install Runner** |
+| Installing / verifying | Aggregate transferred bytes against the planned total, the current phase, and ineterminate progress while health checks run | **Cancel**, then **Resume** on the same card |
+| Ready | Runner version and per-worker health | **Repair**, **Update**, **Uninstall** |
+| Failed / unsupported | One actionable reason line, with expandable diagnostics on request | **Retry** on the same card |
+
+The Runner transaction is driven by the engine, not by Blender: closing the viewport, refocusing the panel, reconnecting, or quitting Blender does not cancel an installation. Re-opening Blender reconnects to the same job. Progress is computed from the transfer journal (shared artifacts are counted once, resumed partials are credited, retries never double-count), and the bar never reaches "Ready" until the child-process health checks pass.
+
+Runtime artifacts are installed under the models directory, in a user-writable location that survives add-on updates:
 
 ```text
 <models-directory>/
 └── .sculptr/
-    └── runtime/
-        ├── hunyuan/
-        │   ├── Scripts/python.exe       # Windows
-        │   └── bin/python               # Linux/macOS alternative
-        └── hi3d/
-            ├── Scripts/python.exe       # Windows
-            └── bin/python               # Linux/macOS alternative
+    ├── runner/
+    │   ├── envs/
+    │   │   ├── hunyuan-v1/          # worker environment for Hunyuan workflows
+    │   │   └── hi3d-v1/             # worker environment for Hi3D enhancement
+    │   └── state.json               # what is installed and healthy
+    ├── downloads/                   # durable transfer journal
+    └── jobs/                        # engine job archives
 ```
 
-Only the platform-appropriate interpreter is required in each runtime. The Hunyuan environment must make the following module importable:
+Nothing global is touched: the pinned private `uv` binary, the CPython 3.10 build, and the PyTorch CUDA wheels are referenced by absolute path, never added to `PATH`, and never re-used across workers.
 
-```text
-sculptr_hunyuan_backend
-```
+**Declared country, and the reason one worker can be blocked.** The Runner card asks which country you are in, and records that you read the licenses. This is a user declaration; nothing is looked up from an IP address or a clock, and nothing guesses. The Tencent Hunyuan community agreements exclude the European Union, the United Kingdom, and South Korea, so a declaration inside those territories blocks the Hunyuan worker: it is reported as unavailable on the card, with the license reason, and is never installed and never fetched. Romania is inside the European Union, so on this deployment the Hunyuan worker stays gated and the Hi3DGen worker (MIT-licensed code) is the one that provisions. A permissive code license never grants rights over model weights.
 
-The Hi3D environment must make this module importable:
-
-```text
-sculptr_hi3d_backend
-```
-
-Runtime creation and dependency installation are not implemented in the current extension code.
+Model weights stay separate from the Runner. Installing the Runner never downloads checkpoints; the per-model **Download**, **Pause**, **Resume**, and **Discard** controls on each model card still own every checkpoint, including `RealESRGAN_x4plus.pth`.
 
 ## Usage
 

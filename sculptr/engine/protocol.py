@@ -20,6 +20,25 @@ ALLOWED_ACTIONS = {
     "enhance_detail",
     "clear_cache",
     "shutdown",
+    # Runner provisioning: one installation transaction and its controls. The
+    # actions exist here so a hand-written command cannot reach provisioning
+    # with a payload that skips the territory/licensing declaration the engine
+    # re-checks (see engine/runtime_setup.py provision()).
+    "runtime_install",
+    "runtime_repair",
+    "runtime_update",
+    "runtime_uninstall",
+    "runtime_health",
+    "runtime_status",
+}
+RUNNER_ACTIONS = ALLOWED_ACTIONS - {
+    "check_model",
+    "download_model",
+    "generate",
+    "repaint_texture",
+    "enhance_detail",
+    "clear_cache",
+    "shutdown",
 }
 JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 IMAGE_SUFFIXES = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
@@ -123,7 +142,32 @@ def validate_command(command: dict[str, Any], expected_session: str) -> dict[str
             raise CommandError("license_authorized must be boolean")
     if action in {"generate", "repaint_texture", "enhance_detail"}:
         _validate_inference(command, action)
+    if action in RUNNER_ACTIONS:
+        _validate_runner(command, action)
     return command
+
+
+def _validate_runner(command: dict[str, Any], action: str) -> None:
+    """Type the runner payload so the licensing gate reads a declaration, not an absence.
+
+    Absent is not the same as declined: a payload with no territory is refused
+    here instead of defaulted, because defaulting a region would silently decide
+    a licensing question for the user.
+    """
+    payload = command.get("payload")
+    if not isinstance(payload, dict):
+        raise CommandError("Runner action requires a payload")
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, (list, tuple)):
+        raise CommandError("payload.profiles must be a list of worker profiles")
+    if any(not isinstance(name, str) for name in profiles):
+        raise CommandError("payload.profiles must be strings")
+    if action in {"runtime_install", "runtime_repair", "runtime_update"} and not profiles:
+        raise CommandError("Runner provisioning requires at least one worker profile")
+    if not isinstance(payload.get("territory"), str):
+        raise CommandError("payload must state the territory the user declared")
+    if not isinstance(payload.get("acknowledged"), bool):
+        raise CommandError("payload must state the acknowledgement as a boolean")
 
 
 def _validate_inference(command: dict[str, Any], action: str) -> None:

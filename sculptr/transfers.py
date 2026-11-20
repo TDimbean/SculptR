@@ -267,6 +267,40 @@ class IntentJournal:
         _write(intent_path(self.models_root, identifier), record)
         return record
 
+    def request_pinned(
+        self,
+        model_id: str,
+        pinned: Iterable[Mapping[str, Any]],
+        *,
+        authorization: Mapping[str, Any],
+        request: str = REQUESTED,
+    ) -> dict[str, Any]:
+        """Record a user-declared intent for a pinned manifest that is not a catalog model.
+
+        Runner provisioning is pinned the same way models are (URL plus digest),
+        but it is not in the model catalog, so it cannot go through `record`.
+        The authorization stored here is the user's own territory and terms
+        declaration; the engine re-reads it and refuses on its own authority, so
+        the client writing this is not what makes the gate safe.
+        """
+        identifier = transfer_id(model_id, pinned)
+        existing = self.load(identifier)
+        now = time.time()
+        record = {
+            "schema": SCHEMA,
+            "transfer_id": identifier,
+            "model_id": model_id,
+            "request": request if request in INTENT_REQUESTS else REQUESTED,
+            "pinned": list(pinned),
+            "manifest_fingerprint": manifest_fingerprint(pinned),
+            "authorization": dict(authorization),
+            "client_pid": os.getpid(),
+            "created_at": existing.get("created_at") or now,
+            "updated_at": now,
+        }
+        _write(intent_path(self.models_root, identifier), record)
+        return record
+
     def load(self, identifier: str) -> dict[str, Any]:
         try:
             path = intent_path(self.models_root, identifier)
@@ -457,6 +491,10 @@ class TransferStateJournal:
         """Record a durable offset that the caller already fsynced."""
         files = {path: dict(values) for path, values in (record.get("files") or {}).items()}
         entry = files.setdefault(local_path, {})
+        # The checkpoint writer is the only writer allowed to lower an offset:
+        # a clean restart really did discard bytes, and the value it reports is
+        # the truth about the file. Double counting is impossible because credit
+        # is the sum of per-file offsets, not a running tally.
         entry["offset"] = int(offset)
         entry["checkpoint_at"] = time.time()
         if etag is not None:

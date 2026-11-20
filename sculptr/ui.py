@@ -1,3 +1,6 @@
+import os
+import os
+import platform
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -7,9 +10,13 @@ import bpy
 from .bridge import get_client
 from .catalog import HUNYUAN_LICENSE_URL, HUNYUAN_V2_LICENSE_URL, MODELS
 from .properties import get_models_directory, get_preferences
+from .runtime import estimate as runner_estimate, status as runner_view
+from .runtime_manifest import ARTIFACTS as RUNNER_ARTIFACTS, platform_key as runner_platform_key
 from .ui_helpers import (
     ACTIVE_STATUSES,
     IN_PROGRESS_STATUSES,
+    STATE_ICONS,
+    STATE_LABELS,
     attempt_count,
     clamp_progress,
     failure_message,
@@ -17,6 +24,7 @@ from .ui_helpers import (
     find_model_state,
     format_bytes,
     has_active_jobs,
+    iter_jobs,
     iter_transfers,
     normalize_status,
     read_field,
@@ -302,6 +310,218 @@ def _draw_job_card(layout, job_id, title):
         detail_row = box.row()
         detail_row.alert = status == "failed"
         detail_row.label(text=detail, icon="ERROR" if status == "failed" else "INFO")
+
+
+def _runner_declared_territory(settings) -> str:
+    """'' for the not-declared enum value: a Blender enum cannot hold an empty
+    value, and the gate reads '' as "the user never declared" — a declaration
+    word must not reach the gate as if it were a region."""
+    value = str(getattr(settings, "runner_territory", "not-declared"))
+    return "" if value == "not-declared" else value
+
+
+def _runner_job(settings):
+    """The provisioning job to render: the last one submitted, else the newest
+    runtime_* job in the snapshot. The fallback keeps an interrupted install
+    visible after a scene reload, where the saved job id vanished with the
+    scene — the durable job row in the snapshot is the same plumbing, not a
+    journal re-read at draw time."""
+    job = find_job(_SNAPSHOT, getattr(settings, "runner_job_id", ""))
+    if job:
+        return job
+    for candidate in iter_jobs(_SNAPSHOT):
+        if str(candidate.get("action", "")).startswith("runtime_"):
+            job = candidate
+    return job or {}
+
+
+def _draw_runner_card(layout, context):
+    """One installation box for the whole runner: ONE card in the Models tab.
+
+    Never a card per worker, profile or package: provisioning is one
+    transaction, and splitting the card invites two halves disagreeing about
+    the same bytes. The look is _draw_job_card's — box, header, status label
+    plus icon, bar only while bytes are in flight, action row — so the reader
+    reads it as the same control surface the rest of the panel already teaches.
+    Weights stay on the model cards: this card provisions the execution
+    environment only, and no action here touches a checkpoint download.
+    """
+    settings = context.scene.sculptr
+    models_root = get_models_directory(context)
+    territory = _runner_declared_territory(settings)
+    acknowledged = bool(settings.runner_terms_acknowledged)
+
+    box = layout.box()
+    header = box.row()
+    header.label(text="Runner")
+    # The declaration the install button sends is stated on the card itself:
+    # the engine re-checks it, so these rows show which statement the next
+    # click carries instead of hiding it inside the operator.
+    declaration = box.row(align=True)
+    declaration.prop(settings, "runner_territory", text="Territory")
+    declaration.prop(
+        settings, "runner_terms_acknowledged", text="Accept terms", toggle=True
+    )
+
+    job = _runner_job(settings)
+    status = normalize_status(job.get("status")) if job else ""
+
+    if job and status in ACTIVE_STATUSES:
+        # Rows for a running job come from the job snapshot plumbing only.
+        factor, saved, total = transfer_progress(job)
+        word = STATE_LABELS.get(status, status.replace("_", " ").title())
+        phase = str(read_field(job, "phase", "") or "").replace("_", " ")
+        # No hand-written percentage: the phrase carries the phase word and
+        # the bar text carries the aggregate bytes the journal committed.
+        header.label(
+            text=f"{word}: {phase}" if phase else word,
+            icon=status_icon(status),
+        )
+        error_code = str(read_field(job, "error_code", "") or "")
+        detail = str(
+            read_field(
+                job,
+                "message",
+                read_field(job, "detail", read_field(job, "error", "")),
+            )
+        )
+        reason_row = box.row()
+        reason = failure_message(error_code, detail) if error_code else ""
+        if reason:
+            reason_row.alert = status == "paused"
+            reason_row.label(text=reason, icon="INFO")
+        else:
+            reason_row.label(text=NOTICE_SLOT)
+        if status in IN_PROGRESS_STATUSES:
+            box.progress(
+                factor=factor,
+                text=f"{format_bytes(saved)} / {format_bytes(total)}"
+                if total
+                else format_bytes(saved),
+            )
+            cancel = box.operator(
+                "sculptr.runtime_action", text="Cancel", icon="CANCEL"
+            )
+            cancel.action = "cancel"
+            cancel.job_id = str(read_field(job, "job_id", ""))
+        else:
+            # Interrupted: the engine stopped mid-transaction. Resume and Retry
+            # live on this card because this card owns the transaction, and
+            # provisioning reopens the same intent journal for both.
+            resume = box.row(align=True)
+            operator = resume.operator(
+                "sculptr.runtime_action", text="Resume", icon="PLAY"
+            )
+            operator.action = "resume"
+            operator = resume.operator(
+                "sculptr.runtime_action", text="Retry", icon="FILE_REFRESH"
+            )
+            operator.action = "install"
+        return
+
+    if job and status in {"failed", "invalid"}:
+        header.label(
+            text=STATE_LABELS.get(status, status.replace("_", " ").title()),
+            icon=status_icon(status),
+        )
+        error_code = str(read_field(job, "error_code", "") or "")
+        detail = str(
+            read_field(
+                job,
+                "message",
+                read_field(job, "detail", read_field(job, "error", "")),
+            )
+        )
+        reason_row = box.row()
+        reason_row.alert = True
+        # The reason line must be actionable: plain-language text for the
+        # engine's failure code, never a bare internal code name.
+        reason_row.label(
+            text=failure_message(error_code, detail)
+            or detail
+            or "The runner job failed without a recorded reason.",
+            icon="ERROR",
+        )
+        # Diagnostics are one click away, not on the always-visible surface: a
+        # log dump on the panel would push everything below the card down.
+        box.operator(
+            "sculptr.open_diagnostics", text="Diagnostics", icon="FILE_FOLDER"
+        )
+        return
+
+    view = runner_view(models_root, territory, acknowledged)
+    profiles_view = read_field(view, "profiles", {}) or {}
+    # Availability is decided against the host the panel runs on, the same key
+    # the engine derives for provisioning; a persisted state may predate this
+    # host, so the estimate must not inherit the state's platform word.
+    host_platform = runner_platform_key(os.name, platform.machine())
+    if not bool(read_field(view, "installed", False)):
+        header.label(
+            text=STATE_LABELS["not_downloaded"],
+            icon=STATE_ICONS["not_downloaded"],
+        )
+        estimate_row = box.row()
+        if host_platform not in RUNNER_ARTIFACTS:
+            estimate_row.alert = True
+            estimate_row.label(
+                text="No pinned runner manifest exists for this platform; nothing can be installed.",
+                icon="ERROR",
+            )
+        else:
+            estimate = runner_estimate(host_platform, territory, acknowledged)
+            blocked = tuple(read_field(estimate, "blocked_profiles", ()) or ())
+            unknown = int(read_field(estimate, "unknown_sizes", 0) or 0)
+            text = (
+                f"Install estimate: {format_bytes(estimate.get('network_bytes', 0))} "
+                f"network, {format_bytes(estimate.get('disk_bytes', 0))} disk"
+            )
+            if unknown:
+                text += f"; {unknown} transfers with no announced size"
+            if blocked:
+                text += (
+                    f"; {len(blocked)} of {len(profiles_view)} profiles blocked "
+                    "until your declaration clears them"
+                )
+            # Only size-pinned artifacts count in the number; unannounced
+            # transfers are counted separately, never invented into the total.
+            estimate_row.label(text=text, icon="INFO")
+            actions = box.row(align=True)
+            operator = actions.operator(
+                "sculptr.runtime_action",
+                text="Download & Install Runner",
+                icon="IMPORT",
+            )
+            operator.action = "install"
+        return
+
+    header.label(
+        text=STATE_LABELS["installed"], icon=STATE_ICONS["installed"]
+    )
+    version_row = box.row()
+    version_row.label(
+        text=f"Runner version {read_field(view, 'version', '')}", icon="INFO"
+    )
+    recorded = read_field(read_field(view, "state", {}) or {}, "profiles", {}) or {}
+    for name, info in recorded.items():
+        healthy = bool(read_field(info, "healthy", False))
+        health_row = box.row()
+        health_row.label(
+            text=f"{name}: healthy" if healthy else f"{name}: needs repair",
+            icon="CHECKMARK" if healthy else "ERROR",
+        )
+    # Repair/Update/Uninstall press on the same card because the card is the
+    # one transaction owner; the model cards keep their own download controls
+    # and this provisioning never auto-fetches weights.
+    actions = box.row(align=True)
+    for label_text, action_name, action_icon in (
+        ("Repair", "repair", "WRENCH"),
+        ("Update", "update", "FILE_REFRESH"),
+        ("Uninstall", "uninstall", "TRASH"),
+    ):
+        operator = actions.operator(
+            "sculptr.runtime_action", text=label_text, icon=action_icon
+        )
+        operator.action = action_name
 
 
 class _SculptRPanel:
@@ -652,6 +872,11 @@ class SCULPTR_PT_models(_SculptRChildPanel, bpy.types.Panel):
                         "sculptr.discard_transfer", text="Discard", icon="TRASH"
                     )
                     operator.transfer_id = transfer_id
+
+        # The runner is drawn once per frame, after the per-model cards: it is
+        # one installation box for the whole runner, a sibling of the model
+        # cards whose download/check controls stay theirs.
+        _draw_runner_card(layout, context)
 
 
 CLASSES = (

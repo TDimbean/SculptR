@@ -84,6 +84,30 @@ class SculptRSettings(bpy.types.PropertyGroup):
         default="2048",
     )
     seed: IntProperty(name="Seed", default=0, min=0, max=2_147_483_647)
+    # Licensing/territory gate inputs are the user's own declaration: nothing
+    # here looks up a location or infers one, and the engine re-checks these
+    # values on every runner action, so the UI only states intent. The enum
+    # stays plain because a declaration must not become a geography engine.
+    runner_territory: EnumProperty(
+        name="Territory",
+        description="The territory you declare for the runner's license gate",
+        items=(
+            ("not-declared", "Not declared", "Leave the licensing decision unmade"),
+            ("european-union", "European Union", "Declared as European Union"),
+            ("romania", "Romania", "Declared as Romania"),
+            ("united-states", "United States", "Declared as United States"),
+            ("other", "Other", "Declared as another territory"),
+        ),
+        default="not-declared",
+    )
+    runner_terms_acknowledged: BoolProperty(
+        name="Accept License Terms",
+        description="Declare that you accept the runner license terms before installing",
+        default=False,
+    )
+    # One hidden job id, same plumbing as the other job ids: the Runner card
+    # reads the running provisioning job back from the snapshot, not a journal.
+    runner_job_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     generation_job_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     enhance_job_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     utility_job_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})

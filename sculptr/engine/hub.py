@@ -904,6 +904,17 @@ class HubClient:
                         offset + written + request,
                         committed=offset + written,
                     ) from error
+                except EOFError as error:
+                    # A host that serves a compressed body can end that stream
+                    # early. The bytes already committed stay, and the answer is
+                    # a resumable interruption, never a lost transfer.
+                    self._commit(stream, payload, offset + written, remote, hooks, etag=None)
+                    raise _truncated(
+                        remote,
+                        offset + written,
+                        offset + written + request,
+                        committed=offset + written,
+                    ) from error
                 except NETWORK_ERRORS as error:
                     self._commit(stream, payload, offset + written, remote, hooks, etag=None)
                     raise _truncated(

@@ -18,9 +18,23 @@
 
 ## Status
 
-- **Last updated:** 2026-11-18 15:49 -- session 2026-11-18-j4vt (the alert stayed on because the
-  panel's JOB clause counted a paused download as a writer; the live models root is Blender's
-  DATAFILES default, not the hand-configured one)
+- **Last updated:** 2026-11-20 09:35 -- session 2026-11-20-rz4c (runner audit + checkpoint commit;
+  the whole runner layer was uncommitted and unlogged, suite green at 117 before the commit)
+- **Runner layer audit + checkpoint (rz4c, simplified-runtime spec batch 1):** the unified runner
+  existed only as uncommitted files -- `sculptr/runtime.py` (plan/status, 384 lines),
+  `sculptr/runtime_manifest.py` (pinned artifacts: uv binary, python-build-standalone CPython,
+  torch cu124 wheels, PyPI wheels; 485 lines), `sculptr/engine/runtime_setup.py` (install/repair/
+  uninstall, aggregate progress, resume, health probes; 1084 lines), plumbing through
+  daemon/protocol/hub/transfers/bridge/operators/properties/ui, and `tests/test_runtime_*.py`.
+  Audit of the spec's open items: the daemon worker seam is ALREADY done -- `daemon.py:1494` passes
+  `--env <environment>` and `inference_runner.py:108` consumes it, so a backend cannot import an
+  unpinned torch; the runtime progress and state tests exist and pass (117 tests, 0 failed, 20.3 s).
+  Left open, deliberately untouched this batch: the territory-membership gate
+  (`runtime.py:53-219`) still in the runner, one venv per profile instead of one shared
+  environment, `catalog.py` hi3d still pinning `Stable-X/trellis-normal-v0-1`, and no Hunyuan
+  geometry module yet (`BACKEND_MODULES` names only `sculptr_hunyuan_backend` /
+  `sculptr_hi3d_backend`). Nothing validated on hardware: no torch installed, no checkpoint fetched,
+  no GPU inference run.
 - **Folder alert still on (j4vt, T-036):** T-035 fixed the transfer half; the second screenshot (15:08)
   proved a second source in the same boolean. `ui_helpers.has_active_jobs` job clause tested against
   `ACTIVE_STATUSES`, which contains `paused`, and the live root holds 76 job archives of which 7 are
@@ -287,6 +301,12 @@
 
 ### Next actionable step
 
-Nothing required. If the user wants, next candidates: commit the work (stage `sculptr/transfers.py`,
-`process.py`, tests/, modified modules; do not stage the scratch leftovers), and/or delete the
-scratch artifacts after explicit confirmation.
+Remove the runner policy layer (spec: no regional eligibility in the installation or execution
+architecture). Drop `TERRITORY_MEMBERSHIP`, `territory_of`, `license_gate` and the
+territory/acknowledged arguments of `eligible_profiles`, `estimate`, `status` in `sculptr/runtime.py`;
+the `territories_excluded` note fields in `runtime_manifest.py` LICENSES; `runner_territory` and
+`runner_terms_acknowledged` in `properties.py`; and every caller in `bridge.py`, `operators.py`,
+`ui.py`, `engine/protocol.py`, `engine/runtime_setup.py`, `transfers.py`. Delete or rewrite
+`tests/test_runtime_license_gate.py` and the territory assertions in `tests/test_runtime_manifest.py`.
+Keep the model-level license authorization (`catalog.py` restricted entries) and every upstream
+notice/attribution. Then collapse the two profile venvs into one shared environment.
