@@ -725,3 +725,63 @@
 - Open question, not acted on: should the UI layer (bridge snapshot) also run the pass when no engine
   is alive, or does the engine-start pass plus read-time pruning cover every case a user can reach?
 
+
+## 2026-11-20 (session 2026-11-20-b6nq, T-047c hunyuan geometry reconciliation + runner pins)
+
+### Decisions
+- All six hunyuan reds were implementation defects, not stale fixtures, so the fixes went into the backend
+  and only one fixture line changed (`_FakePIL.close`, the documented Pillow API `Image.close`). Why: weakening
+  a fixture to green is a lie about the contract; the four `_FakePIL` TypeErrors came from a `with Image.open(...)`
+  the upstream example never writes, so the backend was asking Pillow for a protocol it does not need.
+- View paths are resolved on disk before `from PIL import Image`. Why: a missing input is the user's mistake, and
+  answering it with `ModuleNotFoundError: No module named 'PIL'` hid the actionable cause in an import failure.
+- A settings key carried as `None` means "use upstream's default", so it is replaced by the default rather than
+  dropped. Why: dropping `guidance_scale` left the sampler on a value the panel never offered, so the UI and the
+  worker disagreed about what was running.
+- The half-installed gate names EVERY missing member. Why: `smart_load_model` reads `config.yaml` and
+  `model.<variant>.safetensors` in one pass, so blaming the first absent member pointed the user at the wrong file
+  when the weights never landed; the message must name what has to be re-downloaded.
+- PIL usage follows upstream's own shape (`Image.open(path)` then `.convert("RGBA")`, handle closed explicitly)
+  instead of a `with` block. Why: the verified example does not use the context protocol, and a worker can be
+  long-lived, so the handle is closed rather than left to the refcount.
+- The RGB-without-alpha refusal stays. Why: upstream's auto-fix is `hy3dgen.rembg`, which drags onnxruntime in as a
+  provisioned dependency; carrying it silently would change what the unified runner installs. Staying refused keeps
+  the refusal honest and the dependency set explicit.
+- Required `pypi_pins` for the hunyuan stack were extended from the upstream IMPORT GRAPH, not from a requirements
+  file: diffusers==0.30.0, safetensors==0.4.4, pyyaml==6.0.2, tqdm==4.66.5, transformers==4.46.0 (models/conditioner.py
+  imports the CLIP/DINOv2 encoders at module top), pymeshlab==2022.2.post3 (postprocessors.py, imported eagerly by
+  shapegen/__init__.py). einops, opencv-python, omegaconf and pygltflib went to `optional_pypi_pins`. Why optional:
+  they are named by upstream's requirements list but no verified eager import names them, and `optional_pypi_pins`
+  failures only log `optional_dependency_skipped` (runtime_setup.py:892-907), so a package the shape route never
+  reaches cannot stall provisioning.
+- Versions come from upstream 2.1's `requirements.txt` because those pins are cut against the same torch 2.5.1+cu124
+  build this profile uses. Why: it keeps a pinned resolution failure (fatal, `wheel_install_failed` at runtime_setup.py:882)
+  from being a version guess.
+
+### Findings (research, before any alternative fix)
+- `Hunyuan3D-2.1` README: its shape code is the `hy3dshape` package (`from hy3dshape.pipelines import
+  Hunyuan3DDiTFlowMatchingPipeline`, upstream usage needs `sys.path.insert(0, './hy3dshape')`) and its model zoo is
+  `hunyuan3d-dit-v2-1` + `hunyuan3d-paintpbr-v2-1`. `Hunyuan3D-2` (2.0) is the `hy3dgen.shapegen` package this
+  backend imports. `PROFILES["hunyuan"]["adapter"]` says `hunyuan3d-2.1`, so the provisioned adapter code and the
+  worker's imports disagree -- queued as T-047f rather than decided here: catalog `hunyuan` = v2.1 weights
+  (`tencent/Hunyuan3D-2.1`, `hunyuan3d-dit-v2-1`) and `hunyuan_mv` = v2.0 mv (`tencent/Hunyuan3D-2mv`,
+  `hunyuan3d-dit-v2-mv`), so one profile carrying one adapter code cannot serve both identities, and splitting the
+  stack is an install-path decision that needs the network to validate.
+- `smart_load_model` downloads from the hub (`huggingface_hub.snapshot_download`) when the checkpoint directory is
+  absent, so the gate that refuses an incomplete pin also prevents a covert hub download from inside a worker.
+- `hy3dgen/shapegen/models/conditioner.py` carries `DinoImageEncoderMV` with `view_num=4`, which is the conditioning
+  the `hunyuan3d-dit-v2-mv` pin exists for; the backend passes a list when more than one view is carried.
+
+### Verification
+- `python -m compileall -q sculptr tests` exit 0; `python -m unittest tests.test_hunyuan_geometry_backend -v` ->
+  `Ran 11 tests in 0.040s` OK; full suite `python -m unittest discover -s tests -t tests -p "test_*.py"` ->
+  `Ran 200 tests in 23.676s` `OK`, exit 0 (zero failing tests; the six hunyuan reds are gone). Commit `f9b0f6f`
+  (3 files). `graphify update .` rebuilt 1448 nodes / 3978 edges / 61 communities (previous 1445 / 3975 / 61).
+
+### Open questions
+- T-047f adapter identity (above) blocks the first real generation run; decide before T-047e.
+- T-047g: make the health probe verify the profile's own pinned set. Today `_SUPPORT_CODE` hardcodes numpy/PIL/trimesh/hub,
+  so the six new pins install but are never proven present -- and the same probe already demands `huggingface_hub`
+  for the hi3d stack, which never pinned it.
+- Whether the pinned 2.0 DiT files carry the `vae.`-prefixed keys the default loading needs (carried from T-047c's
+  forerunner); a missing `vae` section fails upstream the same way it fails here, so no fallback was added.

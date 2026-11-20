@@ -18,7 +18,44 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 16:58 -- session 2026-11-20-b6nq (T-047a corrective amendment + T-047b durable-record migration.
+- **Last updated:** 2026-11-20 17:57 -- session 2026-11-20-b6nq (T-047c CLOSED: the hunyuan geometry backend
+  reconciled against the verified upstream API, all six reds resolved, the full suite green).
+  Fixture-vs-defect call: every one of the six reds was an IMPLEMENTATION defect, no fixture was weakened; the only
+  fixture change added `close()` to the `_FakePIL` stand-in (documented Pillow API `Image.close`), which makes it
+  more faithful, not weaker. Fixes in `sculptr/engine/sculptr_hunyuan_backend.py`: named view files are resolved on
+  disk BEFORE `from PIL import Image`, so a missing view refuses with "not a file on disk" even where Pillow is not
+  importable; a settings key the panel carried as `None` now falls back to upstream's default instead of being dropped
+  (`guidance_scale: None` -> 5.0 rather than the kwarg silently disappearing); the half-installed checkpoint gate names
+  EVERY missing member (`config.yaml; model.fp16.safetensors missing`) instead of blaming the first absent one; PIL
+  handles follow upstream's own shape (`Image.open(path).convert("RGBA")` with an explicit `close()`), no context
+  protocol. Verified upstream on 2026-11-20 (`Tencent-Hunyuan/Hunyuan3D-2` main): `examples/shape_gen.py` opens
+  `Image.open(path).convert("RGBA")` and exports with `mesh.export(path)`; `hy3dgen/shapegen/pipelines.py` `__call__`
+  takes image / num_inference_steps / guidance_scale / octree_resolution / num_chunks / generator / enable_pbar / output_type
+  and returns a list whose `[0]` is the trimesh mesh; `hy3dgen/shapegen/utils.py` `smart_load_model(model_path, subfolder,
+  use_safetensors, variant)` joins `[HY3DGEN_MODELS | '~/.cache/hy3dgen', model_path, subfolder]` (an absolute root wins
+  the join, so no env var and no `sys.path` insert) and reads `config.yaml` + `model.<variant>.safetensors`;
+  `hy3dgen/shapegen/__init__.py` imports pipelines, postprocessors and preprocessors EAGERLY, so `import hy3dgen.shapegen`
+  alone needs pyyaml, tqdm, diffusers and pymeshlab; `hy3dgen/shapegen/models/conditioner.py` imports
+  `from torchvision import transforms` and `from transformers import CLIP*/Dinov2*` at module top and carries
+  `DinoImageEncoderMV` (`view_num=4`), the multi-view conditioning the `hunyuan3d-dit-v2-mv` pin uses.
+  Runner pins (`runtime_manifest.py PROFILES["hunyuan"]`): required `pypi_pins` gained diffusers==0.30.0,
+  safetensors==0.4.4, pyyaml==6.0.2, tqdm==4.66.5, transformers==4.46.0, pymeshlab==2022.2.post3; `optional_pypi_pins`
+  gained einops==0.8.0, opencv-python==4.10.0.84, omegaconf==2.3.0, pygltflib==1.16.3 (named by upstream's requirements
+  list but not by the verified eager import path, and an optional miss only logs `optional_dependency_skipped`).
+  Queued from this work: T-047f adapter identity -- `PROFILES["hunyuan"]["adapter"]` provisions `hunyuan3d-2.1`, whose
+  shape code is the `hy3dshape` package, while this worker imports `hy3dgen.shapegen` (the 2.0 shapegen); one profile
+  carries one adapter code, so a real generation run needs that decision first. T-047g health honesty -- `_SUPPORT_CODE`
+  in `engine/runtime_setup.py` proves only numpy/PIL/trimesh/hub present, so the six new pins install but are never
+  verified. Deliberately unchanged: the RGB-without-alpha refusal (upstream's auto-fix is `hy3dgen.rembg`, onnxruntime,
+  not a carried dependency), the pinned model weights, and no test deleted or loosened.
+  Verification (verbatim): `python -m compileall -q sculptr tests` exit 0; `tests/test_hunyuan_geometry_backend.py`
+  `Ran 11 tests in 0.040s` OK; full suite `Ran 200 tests in 23.676s` `OK`, exit 0 -- zero failing tests.
+  Committed `f9b0f6f` (3 files); `graphify update .` rebuilt 1448 nodes / 3978 edges / 61 communities (was 1445 / 3975 / 61).
+  NEXT OBJECTIVE (queued): T-047d -- synchronize the installed Blender extension at
+  `%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\sculptr` with the repo, restart the engine daemon,
+  verify the live journal migration actually rewrote the durable records WITHOUT ever logging a removed value, and
+  prepare -- not run -- real runner recovery + installation; then T-047e.
+- **Earlier status 16:58 (b6nq):** T-047a corrective amendment + T-047b durable-record migration.
   Amendment: the Windows swap classification was wrong and is now verified against Microsoft's own tables
   (learn.microsoft.com system-error-code pages for 0--499, 1000--1299 and 1300--1699). The only retried refusals are
   `{5 ERROR_ACCESS_DENIED "Access is denied.", 32 ERROR_SHARING_VIOLATION "another process is already using the same

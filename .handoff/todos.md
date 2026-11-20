@@ -4,12 +4,27 @@
 
 - [x] T-047b ATOMIC journal migration -- CLOSED 16:58 (session 2026-11-20-b6nq): `transfers.scrub_persisted_authority`
       + the `daemon.run()` pass + `tests/test_journal_migration.py` 16 cases, committed `58a1062`; see the Done
-      entry above for the exact scope and verification.
-- [ ] T-047c Reconcile the six hunyuan backend reds against the verified upstream API; keep the
-      unstaged implementation work; do not delete failing tests to force a green suite.
-- [ ] T-047d Re-sync the installed Blender extension and verify Blender loads the current implementation.
+      entry below for the exact scope and verification.
+- [x] T-047c Reconcile the hunyuan backend against the verified upstream API -- CLOSED 17:57 (session
+      2026-11-20-b6nq): committed `f9b0f6f` (3 files); full suite `Ran 200 tests in 23.676s` OK, exit 0;
+      see the Done entry below for the fixture-vs-defect call, the verified upstream shapes and the pins.
+- [ ] T-047d NEXT OBJECTIVE (queued 17:57) -- synchronize the installed Blender extension
+      (`%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\sculptr`) with the repo, restart
+      the engine daemon, verify the live journal migration actually rewrote the durable records WITHOUT
+      ever logging a removed value, and prepare -- not run -- real runner recovery + installation.
 - [ ] T-047e Resume actual runner installation + CUDA inference validation (needs network; this
       sandbox blocks DNS with `os error 11003`).
+- [ ] T-047f Adapter identity, found while reconciling T-047c: `PROFILES["hunyuan"]["adapter"]` provisions
+      `hunyuan3d-2.1`, whose shape code is the `hy3dshape` package, while `sculptr_hunyuan_backend.py`
+      imports `hy3dgen.shapegen` -- the 2.0 shapegen. One profile carries one adapter code, so either the
+      profile pins `hunyuan3d-2` (then the v2.1 `hunyuan3d-dit-v2-1` weights pin needs its own stack) or
+      the backend moves to `hy3dshape.pipelines` (upstream 2.1 usage needs a `sys.path` insert, which this
+      worker forbids). Blocking any real generation run; needs a decision before T-047e's first generation.
+- [ ] T-047g Health honesty for the new pins: `_SUPPORT_CODE` in `engine/runtime_setup.py` checks a
+      hardcoded numpy/PIL/trimesh/hub list, so the six pins added to `PROFILES["hunyuan"]["pypi_pins"]`
+      are installed but never proven present. Make the probe verify the profile's own pinned set, and keep
+      the hi3d profile honest -- the current probe already demands `huggingface_hub` for a stack that never
+      pinned it.
 
 - [ ] T-019 Docs + final handoff -- refresh after the cleanup finishes
 - [ ] T-026 Live-Blender check left open by T-025 -- the two notice panels (Add-on Preferences box,
@@ -29,6 +44,47 @@
         the 5 test setUps -- both left as proposals.
 
 ## Done
+
+- [x] T-047c hunyuan backend reconciled against the verified upstream API -- closed 17:57
+      (session 2026-11-20-b6nq), committed `f9b0f6f` (3 files: `sculptr/engine/sculptr_hunyuan_backend.py`,
+      `tests/test_hunyuan_geometry_backend.py`, `sculptr/runtime_manifest.py`).
+      Fixture-vs-defect call: ALL SIX reds were implementation defects; no fixture was weakened.
+      1. The missing-view refusal ran AFTER `from PIL import Image`, so with Pillow absent the case died
+         `ModuleNotFoundError: No module named 'PIL'` instead of refusing; views are now resolved on disk
+         first and Pillow is imported only once a view is known to exist.
+      2. `_clamp_settings` used `settings.get(name, default)`, so a key the panel carried as `None` raised
+         inside `type(default)(None)`, hit the `continue`, and silently DROPPED `guidance_scale` -- the
+         pipeline then sampled on a default the panel never offered. A carried `None` now means
+         "use upstream's default".
+      3. The half-installed checkpoint gate blamed only the FIRST absent member, so an empty checkpoint
+         directory said "config.yaml missing" while the weights were the file that never landed; the gate
+         now names EVERY missing member (`config.yaml; model.fp16.safetensors missing`), the two files
+         `smart_load_model` reads.
+      4. The four `_FakePIL` TypeErrors were the backend's `with Image.open(path) as opened:`: upstream's own
+         example (`examples/shape_gen.py`) uses `Image.open(path).convert("RGBA")` with no context protocol,
+         so the backend opens/converts and closes the handle explicitly; the fixture gained `close()`
+         (documented Pillow API `Image.close`), making the stand-in MORE faithful, not weaker.
+      Verified upstream shapes (fetched 2026-11-20): `hy3dgen/shapegen/pipelines.py` `__call__` takes
+      image / num_inference_steps / guidance_scale / octree_resolution / num_chunks / generator / enable_pbar
+      / output_type and returns a list whose `[0]` is a trimesh mesh exported by `mesh.export(path)`;
+      `hy3dgen/shapegen/utils.py` `smart_load_model(model_path, subfolder, use_safetensors, variant)` joins
+      `[HY3DGEN_MODELS | '~/.cache/hy3dgen', model_path, subfolder]` (an absolute root wins the join) and
+      reads `config.yaml` + `model.<variant>.safetensors`; `hy3dgen/shapegen/__init__.py` imports
+      pipelines, postprocessors and preprocessors EAGERLY; `models/conditioner.py` imports
+      `from torchvision import transforms` and `from transformers import CLIP*/Dinov2*` at module top and
+      carries `DinoImageEncoderMV` (`view_num=4`), the multi-view conditioning the `hunyuan3d-dit-v2-mv` pin
+      uses; `postprocessors.py` imports pymeshlab at module top.
+      Pins: required `pypi_pins` gained diffusers==0.30.0, safetensors==0.4.4, pyyaml==6.0.2, tqdm==4.66.5,
+      transformers==4.46.0, pymeshlab==2022.2.post3; `optional_pypi_pins` gained einops==0.8.0,
+      opencv-python==4.10.0.84, omegaconf==2.3.0, pygltflib==1.16.3 (named by upstream's requirements list
+      but not by the verified eager import path; an optional miss only logs
+      `optional_dependency_skipped` -- see T-047g for the health-probe gap).
+      Deliberately NOT changed: the RGB-without-alpha refusal stays (upstream's auto-fix is `hy3dgen.rembg`,
+      onnxruntime, a dependency this backend does not carry), the adapter identity stays (T-047f), the pinned
+      model weights stay, and no test was deleted or loosened.
+      Verification (verbatim): `python -m compileall -q sculptr tests` exit 0;
+      `python -m unittest tests.test_hunyuan_geometry_backend -v` -> `Ran 11 tests in 0.040s` OK; full suite
+      `Ran 200 tests in 23.676s` `OK`, exit 0 -- zero failing tests, the six reds gone.
 
 - [x] T-047a corrective amendment (Windows code classification) + T-047b physical journal migration --
       closed 16:58 (session 2026-11-20-b6nq). Amendment: the retried swap set was wrong and is now
