@@ -24,9 +24,10 @@
   fallback), a stalled resume opens the transfer's own durable backoff instead of a new attempt
   every sweep, `begin()` preserves that stall run, one UI row for `resume_stalled`;
   `tests/test_engine_runner_resume.py` 11 behavioural cases green; suite
-  `Ran 174 tests in 22.702s`, `FAILED (failures=1, errors=5)` -- the six reds are the
+  `Ran 174 tests in 22.702s` and re-verified `Ran 174 tests in 22.960s`,
+  `FAILED (failures=1, errors=5)` -- the six reds are the
   pre-existing unstaged hunyuan increment, none newly introduced; `compileall` exit 0;
-  committed with this handoff; live re-install still blocked by sandbox DNS)
+  committed `7243daf` with this handoff; live re-install still blocked by sandbox DNS)
 - **Earlier status 14:32 (w9zt):** T-046 territory / region / accept-terms / notice-gate removed
   across the live path + journal migration + live Blender 5.2 lifecycle proven + both runtime
   causes diagnosed; suite `Ran 163 tests in 21.903s`, `FAILED (failures=1, errors=5)` -- the six
@@ -71,7 +72,8 @@
   (`download_model`, `license_authorized` travels). Verification: `compileall` exit 0, module
   11/11 green, full suite 174 tests with only the six pre-existing hunyuan reds. NOT attempted:
   a live re-install (sandbox DNS blocked, `os error 11003`). Next exact step: `replace_atomic`
-  WinError 5 retry budget.
+  WinError 5 retry budget. Committed `7243daf` (7 files; the unstaged hunyuan increment
+  preserved as-is).
 - **T-046 policy removal + runtime diagnosis (w9zt, 13:55-14:20):** removed the runner-level
   territory/region/country + accept-terms + notice-gate layer across the whole live path -- `ui.py`
   (no drawn switch, three technical failure rows), `properties.py` (no scene flag), `operators.py`

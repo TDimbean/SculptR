@@ -48,7 +48,7 @@
       or begin(...)`, `durable_offset`, artifacts credited not re-fetched) and by the sweep, which
       never rewrites bytes. Recovery requests are idempotent (one logical `transfer_id`).
       Model download recovery verified intact. Tests: `tests/test_engine_runner_resume.py` (11 cases)
-      green; full suite 174 tests, only the six pre-existing hunyuan reds. Commit follows.
+      green; full suite 174 tests, only the six pre-existing hunyuan reds. Committed `7243daf`.
 - [x] T-036 Alert still on after T-035 (user's second screenshot, 15:08) -- fixed at `sculptr/ui_helpers.py:378`.
       The transfer merge was right; the JOB clause of the same gate was lying. `has_active_jobs` tested job
       statuses against `ACTIVE_STATUSES`, which contains `paused`, and the live models root holds 7 job
