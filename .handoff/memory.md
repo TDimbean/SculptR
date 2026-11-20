@@ -528,3 +528,48 @@
   `legacy_build.blend` carrying the removed controls), `unsloth-tmp/sync_live_copy.py` (mirrors the repo
   tree onto the installed extension and clears bytecode); migration constants in `sculptr/transfers.py`;
   failure-text helpers in `sculptr/ui_helpers.py` (`failure_cause`, `failure_stage`).
+
+## 2026-11-20 (session 2026-11-20-b6nq, T-047 runner recovery)
+
+- Decision: an interrupted runner installation resumes through `runtime_install`, not
+  `runtime_repair`. WHY: `sculptr/operators.py:464` already maps the card's Resume to
+  `runtime_install`, and `RunnerInstaller.provision` credits artifacts the journal marks installed
+  or verified instead of re-fetching them, so install is the idempotent superset -- a repair-only
+  resume would decide a cheaper subset that nothing in the UI asks for. The sweep and the UI now
+  send the same transaction, which is what "one unified runner download box" means.
+- Decision: the stalled-resume counter lives in the transfer's own durable `retry` record
+  (`retry.resume_progress`, `retry.resume_stalls`) and `TransferStateJournal.begin()` preserves
+  those two keys. WHY: `next_attempt_at` alone only gates the window; without the counter a
+  restarted engine or a provisioning pass that re-opens the record gets a fresh attempt budget and
+  the wait never grows past one interval. Escalation to `RESUME_STALL_MAX_BACKOFF` (900 s default,
+  `SCULPTR_RESUME_STALL_MAX_BACKOFF`) is what makes an unfixable transfer stop producing work.
+- Decision: the progress signature is `completed_bytes` plus each file's committed offset and its
+  verified/installed flags -- deliberately NOT `state`. WHY: `_note_resume_stall` writes a state
+  (`retrying`) when it stalls a resume, so a signature that moved with that write handed the same
+  transfer a fresh budget on every sweep; the first attempt at this failed exactly that way.
+- Decision: the stall guard runs BEFORE `_claim_model`, and never parks a transfer through
+  `WAITING` or flips the intent's `request`. WHY: claiming and then declining to spawn would leave
+  the transfer claimed by an engine that never started it, so later sweeps skip it forever;
+  `WAITING` is inside `RESUMABLE_STATES`, so parking there is not a stop; rewriting the user's
+  intent request would put words in the user's mouth that they never typed.
+- Decision: provisioning needed no new machinery for resumption. WHY: it already re-opens via
+  `states.load(identifier) or states.begin(...)`, passes `durable_offset = state_of_file["offset"]`
+  plus the `etag`, and re-credits installed/verified artifacts -- so partial downloads, cached
+  packages and transfer progress survive by construction, and adding a second resume path would
+  be an abstraction the contract already covers.
+- Gotcha: `TransferStateJournal.checkpoint()` returns a NEW record; callers must chain it. Passing
+  the record from `begin()` to two consecutive checkpoints silently loses the first file's offset
+  (`completed_bytes` came out 2000 instead of 3000 in the new test's first draft).
+- Gotcha: `_write` in `transfers.py` creates parent directories, so an `EngineDaemon` can be built
+  over a scratch root and `_resume_transfers()` driven bare -- stub `_spawn` (capture, then run
+  `protocol.validate_command` on the captured request) and `_online_available`, and clear
+  `_active_models` between sweeps the way a finished job releases a claim. That is the whole
+  harness for sweep behaviour; no download, no engine lock, no `uv`.
+- Pointers: new guard `tests/test_engine_runner_resume.py` (11 cases, sweep-level); sweep routing
+  + `_note_resume_stall` + `_resume_progress_signature` + `_runner_resume_command` in
+  `engine/daemon.py`; stall keys preserved in `transfers.TransferStateJournal.begin()`; UI row
+  `FAILURE_MESSAGES["resume_stalled"]` in `ui_helpers.py`; `_failure_code`/`_failure_phase`
+  untouched (they answer attempts, not sweeps).
+- Live state left intact: `t-bcf089e07f609ef60296b88a80ca8f9` still holds 2 596 950 983 of
+  5 263 473 541 bytes on disk and its per-file offsets; nothing this turn rewrote a live journal.
+  The live re-install is still unrun (sandbox DNS blocked) and is objective T-047e.

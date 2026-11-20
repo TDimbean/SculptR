@@ -18,15 +18,60 @@
 
 ## Status
 
-- **Last updated:** 2026-11-20 14:32 -- session 2026-11-20-w9zt (T-046: territory / region / accept-terms /
-  notice-gate removed across the live path + journal migration + live Blender 5.2 lifecycle proven +
-  both runtime causes diagnosed; suite `Ran 163 tests in 21.903s`, `FAILED (failures=1, errors=5)` --
-  the six reds are the pre-existing uncommitted hunyuan increment, not this one; `compileall` exit 0;
-  committed with this handoff)
+- **Last updated:** 2026-11-20 15:12 -- session 2026-11-20-b6nq (T-047 runner recovery: the
+  daemon resume sweep now routes `RUNNER_MODEL_ID` to provisioning (`runtime_install`, the request
+  the Runner card's Resume sends, workers from the swept transfer's own manifest, pinned-set
+  fallback), a stalled resume opens the transfer's own durable backoff instead of a new attempt
+  every sweep, `begin()` preserves that stall run, one UI row for `resume_stalled`;
+  `tests/test_engine_runner_resume.py` 11 behavioural cases green; suite
+  `Ran 174 tests in 22.702s`, `FAILED (failures=1, errors=5)` -- the six reds are the
+  pre-existing unstaged hunyuan increment, none newly introduced; `compileall` exit 0;
+  committed with this handoff; live re-install still blocked by sandbox DNS)
+- **Earlier status 14:32 (w9zt):** T-046 territory / region / accept-terms / notice-gate removed
+  across the live path + journal migration + live Blender 5.2 lifecycle proven + both runtime
+  causes diagnosed; suite `Ran 163 tests in 21.903s`, `FAILED (failures=1, errors=5)` -- the six
+  reds are the pre-existing uncommitted hunyuan increment, not that one; `compileall` exit 0;
+  committed with this handoff
 - **Earlier status 12:32 (k3f7):** T-045 objective 4 increment 1: standalone Hunyuan3D 2.0 geometry backend + 11-case guard landed; suite Ran 143, 0 failed,
   21.9 s; `compileall` exit 0; graphify updated; committed with this handoff
 - **Earlier status 11:20 (t4r2):** T-044 done: compatible stacks share ONE environment, committed
   `1d49b7c`; suite Ran 132, 0 failed, 22.0 s; `compileall` exit 0; `graphify update .` rebuilt 1252 nodes
+- **T-047 runner recovery (b6nq, 14:41-15:12):** the live loop is closed at the wire. `engine/daemon.py::_resume_transfers`
+  had re-enqueued the runner provisioning transfer as `download_model`; `catalog.get_model("runner")`
+  raises `Unknown model: runner`, `_failure_code` answered `engine_error`/`error`, and the sweep
+  re-sent that attempt every `RESUME_SWEEP_INTERVAL` (30 s) -- twelve `resume-*.json` archives in the
+  live root, 2.59 GB of 5.26 GB of the runner transfer already on disk. Fix, in one dispatcher
+  branch: `model_id == RUNNER_MODEL_ID` emits `action="runtime_install"` with
+  `payload={"profiles": [...]}` -- the same transaction `operators.py:464` sends for the card's Resume,
+  so one unified runner download box, no new model family and no new abstraction. Profiles come from
+  the swept record's own `manifest` entries (`entry["profiles"]`), falling back to the pinned
+  `runtime_manifest.PROFILES`; `_validate_runner` refuses an empty worker list for install/repair/update,
+  which is why the fallback exists. Provisioning itself needed nothing new: `RunnerInstaller.provision`
+  already re-opens through `states.load(identifier) or states.begin(...)`, resumes each file from
+  `durable_offset = state_of_file["offset"]`, and credits installed/verified artifacts without
+  re-fetching -- partial bytes, cached packages and transfer progress stay intact by construction.
+  Second cause of the same loop: a resume that leaves the journal where it was is replayed without
+  limit. `_resume_progress_signature` (`completed_bytes` + each file's committed offset and flags,
+  deliberately NOT `state` -- the guard writes a state, so including it would hand the budget back
+  every sweep) feeds `_note_resume_stall`, which counts in the transfer's own `retry` record and,
+  at `RESUME_STALL_ATTEMPTS` (3, env `SCULPTR_RESUME_STALL_ATTEMPTS`), opens the pre-existing durable
+  backoff: `retry.next_attempt_at = now + min(30 s * 2**(stalls-3), RESUME_STALL_MAX_BACKOFF=900 s)`,
+  `consecutive_failures`, `last_error_code="resume_stalled"`, state `retrying`, message naming the
+  button to press. The sweep already honours `retry.next_attempt_at`, so the stop rides an engine
+  restart; `TransferStateJournal.begin()` now also preserves `retry.resume_progress` /
+  `retry.resume_stalls`, so neither a restart nor a provisioning pass that re-opens the record
+  gets a fresh attempt budget. The guard runs before `_claim_model` (declining to start must not
+  leave the transfer claimed) and never parks through `WAITING` (it is in `RESUMABLE_STATES`) or
+  flips the user's intent request. `ui_helpers.FAILURE_MESSAGES["resume_stalled"]` added so the
+  wait is answerable on the card. Tests: `tests/test_engine_runner_resume.py` (11 cases) drives a
+  real `EngineDaemon` over a scratch models root with `_spawn` captured and every captured request
+  put through `protocol.validate_command`; covers interrupted install, engine restart, resumption,
+  idempotent repeated recovery, bounded retries (8 unchanged sweeps -> 3 attempts then a wait),
+  growing wait across a restart, budget reset by progress, and the model channel still intact
+  (`download_model`, `license_authorized` travels). Verification: `compileall` exit 0, module
+  11/11 green, full suite 174 tests with only the six pre-existing hunyuan reds. NOT attempted:
+  a live re-install (sandbox DNS blocked, `os error 11003`). Next exact step: `replace_atomic`
+  WinError 5 retry budget.
 - **T-046 policy removal + runtime diagnosis (w9zt, 13:55-14:20):** removed the runner-level
   territory/region/country + accept-terms + notice-gate layer across the whole live path -- `ui.py`
   (no drawn switch, three technical failure rows), `properties.py` (no scene flag), `operators.py`

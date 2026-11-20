@@ -458,6 +458,11 @@ class TransferStateJournal:
                 "next_attempt_at": retry.get("next_attempt_at"),
                 "no_progress_since": retry.get("no_progress_since") or now,
                 "recovered_bytes": int(retry.get("recovered_bytes") or 0),
+                # A stalled resume survives the restart of an attempt: the sweep
+                # has to escalate the same transfer, not hand it a fresh budget
+                # every time a provisioning pass re-opens this record.
+                "resume_progress": retry.get("resume_progress"),
+                "resume_stalls": int(retry.get("resume_stalls") or 0),
             },
             "created_at": existing.get("created_at") or now,
             "updated_at": now,

@@ -2,6 +2,21 @@
 
 ## Active
 
+- [ ] T-047a WinError 5 on journal rename -- `process.replace_atomic` needs bounded backoff retries
+      (preserve atomicity; report a persistent failure instead of losing the record). Live evidence:
+      2026-11-15 archive `63bb0458bb754ae6a13296e46252b700.json`,
+      `Download failed ... after 6 attempts: [WinError 5] Access is denied:
+      '...states\.63bb...json.y8ah8op6' -> '...states\63bb...json'`.
+      - 15:12 queued from T-047: runner reliability outranks inference-backend work, so this is next.
+- [ ] T-047b ATOMIC journal migration -- physically REMOVE the deprecated territory/country/region/
+      declaration keys from on-disk journals; load-time pruning via `_authority()` is not enough.
+      Unrelated state and downloaded artifacts must survive; no geographic inference.
+- [ ] T-047c Reconcile the six hunyuan backend reds against the verified upstream API; keep the
+      unstaged implementation work; do not delete failing tests to force a green suite.
+- [ ] T-047d Re-sync the installed Blender extension and verify Blender loads the current implementation.
+- [ ] T-047e Resume actual runner installation + CUDA inference validation (needs network; this
+      sandbox blocks DNS with `os error 11003`).
+
 - [ ] T-019 Docs + final handoff -- refresh after the cleanup finishes
 - [ ] T-026 Live-Blender check left open by T-025 -- the two notice panels (Add-on Preferences box,
       Models tab box) cannot be rendered here, so their final text and width are unverified; and the
@@ -21,6 +36,19 @@
 
 ## Done
 
+- [x] T-047 Runner recovery -- closed 15:12 (session 2026-11-20-b6nq). The daemon's transfer-resume
+      sweep no longer re-enqueues the runner provisioning transfer as `download_model`
+      (`catalog.get_model("runner")` -> `Unknown model: runner` -> `engine_error`, twelve archives
+      30 s apart in the live root); it emits `runtime_install` with the swept transfer's own worker
+      profiles, the same transaction the card's Resume sends. A resume that leaves the journal where
+      it was is counted in the transfer's durable `retry` record and, past `RESUME_STALL_ATTEMPTS`,
+      opens that same durable backoff instead of an endless automatic retry; `begin()` preserves the
+      stall run, so a restart escalates rather than resets. Partial downloads, cached packages and
+      transfer progress are preserved by provisioning's existing contract (`states.load(identifier)
+      or begin(...)`, `durable_offset`, artifacts credited not re-fetched) and by the sweep, which
+      never rewrites bytes. Recovery requests are idempotent (one logical `transfer_id`).
+      Model download recovery verified intact. Tests: `tests/test_engine_runner_resume.py` (11 cases)
+      green; full suite 174 tests, only the six pre-existing hunyuan reds. Commit follows.
 - [x] T-036 Alert still on after T-035 (user's second screenshot, 15:08) -- fixed at `sculptr/ui_helpers.py:378`.
       The transfer merge was right; the JOB clause of the same gate was lying. `has_active_jobs` tested job
       statuses against `ACTIVE_STATUSES`, which contains `paused`, and the live models root holds 7 job

@@ -43,6 +43,7 @@ from ..transfers import (
     PAUSED_STATE,
     QUEUED,
     REQUESTED,
+    RETRYING,
     RESUMABLE_STATES,
     TransferStateJournal,
     VERIFYING,
@@ -91,6 +92,11 @@ INTENT_POLL_INTERVAL = 1.0
 # How often the engine re-reads the journal for transfers that must resume without
 # a new command: offline waits, backoff windows, and work left by a dead engine.
 RESUME_SWEEP_INTERVAL = float(os.environ.get("SCULPTR_RESUME_SWEEP_SECONDS", "30"))
+# A resume that leaves the journal exactly where it was is not progress: three
+# identical attempts, then this transfer's own backoff window decides when the
+# next sweep may try again, instead of a new attempt every sweep forever.
+RESUME_STALL_ATTEMPTS = max(1, int(os.environ.get("SCULPTR_RESUME_STALL_ATTEMPTS", "3")))
+RESUME_STALL_MAX_BACKOFF = float(os.environ.get("SCULPTR_RESUME_STALL_MAX_BACKOFF", "900"))
 JOB_ARCHIVE_LIMIT = 200
 # Downloads are wide and serial-ish: one per model, and a small global cap so one
 # 8 GB transfer cannot starve a second request or saturate the link.
@@ -124,8 +130,13 @@ _TRANSFER_STATUS = {
 # Provisioning lives in its own module so the daemon stays a dispatcher: the
 # runner shares the download engine's journals and reporting, not its HF client.
 from .runtime_setup import RunnerInstaller, RuntimeSetupError
-from ..runtime import environment_interpreter, read_state as runner_read_state, runner_root
-from ..runtime_manifest import RUNNER_VERSION
+from ..runtime import (
+    RUNNER_MODEL_ID,
+    environment_interpreter,
+    read_state as runner_read_state,
+    runner_root,
+)
+from ..runtime_manifest import PROFILES as RUNNER_PROFILES, RUNNER_VERSION
 
 
 class RuntimeNotInstalledError(RuntimeError):
@@ -600,22 +611,42 @@ class EngineDaemon:
             if not online:
                 self._update(record, state=WAITING, error_code="offline", message="Waiting for network")
                 continue
+            if self._note_resume_stall(record, identifier):
+                # The transfer is where it was when this engine last asked it to
+                # continue, so a new attempt now would be a loop, not progress.
+                # Its own durable backoff window decides when the next sweep may
+                # try, and the record says what the reader can press. The check
+                # runs before the claim: declining to start must not leave the
+                # transfer claimed by an engine that never started it.
+                continue
             if not self._claim_model(model_id):
                 continue
-            command = {
-                "schema": 1,
-                "session": self.nonce,
-                "job_id": f"resume-{uuid.uuid4().hex[:12]}",
-                "action": "download_model",
-                "model_id": model_id,
-                "transfer_id": identifier,
-                "license_authorized": bool(authorization.get("license_authorized")),
-                "resumed_from": state,
-            }
+            if model_id == RUNNER_MODEL_ID:
+                # Provisioning owns its own channel and its own reporting. The
+                # transfer it opened is keyed by the pseudo-model id, which the
+                # catalog cannot resolve, so resuming it through `download_model`
+                # asked the catalog for a model that is not one and answered
+                # "Unknown model" every sweep. The runner handler is the same
+                # transaction the card's Resume button sends: one installation
+                # box, the workers this transfer covered, bytes resumed from the
+                # offsets the journal already holds.
+                command = self._runner_resume_command(record, identifier, state)
+            else:
+                command = {
+                    "schema": 1,
+                    "session": self.nonce,
+                    "job_id": f"resume-{uuid.uuid4().hex[:12]}",
+                    "action": "download_model",
+                    "model_id": model_id,
+                    "transfer_id": identifier,
+                    "license_authorized": bool(authorization.get("license_authorized")),
+                    "resumed_from": state,
+                }
             self.log.event(
                 "transfer_resume",
                 transfer=identifier,
                 model_id=model_id,
+                action=command["action"],
                 from_state=state,
                 completed_bytes=record.get("completed_bytes"),
                 total_bytes=record.get("total_bytes"),
@@ -624,6 +655,109 @@ class EngineDaemon:
             resumed += 1
         if resumed:
             self.log.event("transfers_resumed", count=resumed)
+
+    def _resume_progress_signature(self, record: dict[str, Any]) -> str:
+        """What one transfer holds now: bytes, and each file's committed position.
+
+        State is deliberately not part of it: this method's own caller writes a
+        state when it stalls a resume, and a signature that moved with that write
+        would hand the transfer back a fresh budget every sweep.
+        """
+        files = record.get("files") or {}
+        positions = sorted(
+            f"{path}:{int(entry.get('offset') or 0)}"
+            f"{'*' if entry.get('installed') else ''}{'+' if entry.get('verified') else ''}"
+            for path, entry in files.items()
+            if isinstance(entry, dict)
+        )
+        return f"{int(record.get('completed_bytes') or 0)}|{','.join(positions)}"
+
+    def _note_resume_stall(self, record: dict[str, Any], identifier: str) -> bool:
+        """True when this sweep must not re-enqueue: the resume changed nothing.
+
+        The counter travels in the transfer's own retry record, so an engine
+        restart escalates the same transfer instead of starting a fresh budget,
+        and the wait it opens is a window on the next sweep -- not a cancelled
+        job and not a user pause: nothing here pretends the reader pressed a
+        button, and the bytes the transfer holds stay untouched.
+        """
+        retry = dict(record.get("retry") or {})
+        signature = self._resume_progress_signature(record)
+        stalls = int(retry.get("resume_stalls") or 0)
+        if retry.get("resume_progress") != signature:
+            retry["resume_progress"] = signature
+            retry["resume_stalls"] = 0
+            self._update(record, retry=retry)
+            return False
+        stalls += 1
+        retry["resume_stalls"] = stalls
+        if stalls < RESUME_STALL_ATTEMPTS:
+            self._update(record, retry=retry)
+            return False
+        delay = min(
+            RESUME_SWEEP_INTERVAL * float(2 ** (stalls - RESUME_STALL_ATTEMPTS)),
+            RESUME_STALL_MAX_BACKOFF,
+        )
+        message = "No progress since the last resume. Press Retry, then Repair."
+        retry.update(
+            {
+                "consecutive_failures": int(retry.get("consecutive_failures") or 0) + 1,
+                "last_error": message,
+                "last_error_code": "resume_stalled",
+                "next_attempt_at": time.time() + delay,
+            }
+        )
+        self._update(
+            record,
+            retry=retry,
+            state=RETRYING,
+            phase="stalled",
+            message=message,
+            error_code="resume_stalled",
+        )
+        self.log.event(
+            "resume_stalled",
+            transfer=identifier,
+            stalls=stalls,
+            backoff_seconds=round(delay),
+            severity="warning",
+        )
+        return True
+
+    def _runner_resume_command(
+        self, record: dict[str, Any], identifier: str, from_state: str
+    ) -> dict[str, Any]:
+        """The provisioning request that resumes one runner transfer.
+
+        The workers come from the transfer's own manifest, so a resume provisions
+        the set that transfer covered -- and re-credits, without re-fetching, the
+        artifacts its journal already marks installed or verified. A manifest
+        whose entries name no profile falls back to the pinned set, which is what
+        the Runner card sends for one transaction.
+        """
+        profiles: list[str] = []
+        for entry in record.get("manifest") or ():
+            for name in entry.get("profiles") or ():
+                if str(name) not in profiles:
+                    profiles.append(str(name))
+        if not profiles:
+            profiles = [str(name) for name in RUNNER_PROFILES]
+            self.log.event(
+                "runner_resume_profile_names_missing",
+                transfer=identifier,
+                action="using_pinned_profiles",
+                severity="warning",
+            )
+        return {
+            "schema": 1,
+            "session": self.nonce,
+            "job_id": f"resume-{uuid.uuid4().hex[:12]}",
+            "action": "runtime_install",
+            "model_id": RUNNER_MODEL_ID,
+            "transfer_id": identifier,
+            "payload": {"profiles": profiles},
+            "resumed_from": from_state,
+        }
 
     def _online_available(self) -> bool:
         """Cheap pre-flight so a resume does not start against a dead network.

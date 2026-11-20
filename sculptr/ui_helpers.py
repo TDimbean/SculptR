@@ -108,6 +108,7 @@ FAILURE_MESSAGES = {
     "digest_mismatch": "Saved bytes did not match the pinned checksum, so this file restarts from zero.",
     "resume_unsupported": "This server does not support partial downloads; the next attempt restarts this file from zero.",
     "no_progress": "No progress for a while. Bytes are saved; press Resume when the network recovers.",
+    "resume_stalled": "A resume changed nothing, so the engine waits before trying again. Bytes kept.",
     "size_mismatch": "The saved offset is beyond the reported file size; resume re-reads the pinned manifest.",
     "offline": "No network connection. Bytes are saved and the engine retries by itself.",
     "dns": "The server could not be resolved. Bytes are saved and the engine retries by itself.",
