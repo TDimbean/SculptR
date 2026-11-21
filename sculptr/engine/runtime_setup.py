@@ -117,6 +117,17 @@ _CHILD_ENV_BASE = {
     "PIP_NO_CACHE_DIR": "1",
 }
 
+# Windows names where its system libraries live with two variables every process
+# gets. A pinned CPython build draws its startup entropy through a provider DLL
+# resolved from them: hand them out and the interpreter dies before printing a
+# single byte -- `Fatal Python error: _Py_HashRandomization_Init: failed to get
+# random numbers to initialize Python` -- which reaches the engine as uv
+# refusing to inspect the interpreter this pass just installed. Carrying them
+# names the system libraries; it does not open the user's shell, so PATH,
+# PYTHONPATH and VIRTUAL_ENV stay out and a torch build that is not the pinned
+# one still cannot be resolved.
+_SYSTEM_LIBRARY_KEYS = ("systemroot", "windir")
+
 
 def _host_of(url: str) -> str:
     """The host a pinned URL answers on, for the pinned-host refusal below."""
@@ -247,6 +258,9 @@ def _child_environment(**extra: str) -> dict[str, str]:
     one, which is exactly the failure the brief forbids.
     """
     environment = {key: value for key, value in _CHILD_ENV_BASE.items() if value}
+    for key, value in os.environ.items():
+        if key.lower() in _SYSTEM_LIBRARY_KEYS and value:
+            environment[key] = value
     environment.update({key: value for key, value in extra.items() if value})
     return environment
 

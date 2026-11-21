@@ -14,13 +14,21 @@ the install rules, not a download. Network, uv and a GPU stay out.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from sculptr import catalog, runtime, runtime_manifest
 from sculptr.engine import sculptr_hunyuan_backend
-from sculptr.engine.runtime_setup import RuntimeSetupError, RunnerInstaller
+from sculptr.engine.runtime_setup import (
+    RuntimeSetupError,
+    RunnerInstaller,
+    _SYSTEM_LIBRARY_KEYS,
+    _child_environment,
+)
 from sculptr.runtime import journal_entries
 from sculptr.transfers import IntentJournal, TransferStateJournal
 
@@ -365,6 +373,41 @@ class IdentityAgreement(unittest.TestCase):
         self.assertEqual(geometry_model_id(True), "hunyuan_mv")
         for model_id in ("hunyuan", "hunyuan_mv"):
             self.assertIn(model_id, sculptr_hunyuan_backend.GEOMETRY_BY_MODEL)
+
+
+class ChildEnvironment(unittest.TestCase):
+    """What the pinned tools actually need in the environment the policy hands them."""
+
+    def test_the_shell_stays_out_of_the_environment_handed_to_a_child(self) -> None:
+        environment = _child_environment(UV_CACHE_DIR="cache")
+        lowered = {key.lower() for key in environment}
+        # An inherited PATH, PYTHONPATH or VIRTUAL_ENV would let the child resolve
+        # a torch build that is not the pinned one, which the brief forbids.
+        for forbidden in ("path", "pythonpath", "virtual_env", "pythonhome"):
+            self.assertNotIn(forbidden, lowered)
+        self.assertIn("uv_cache_dir", lowered)
+
+    def test_a_child_survives_the_environment_the_policy_hands_it(self) -> None:
+        # Measured on 2026-11-21 against the pinned CPython 3.10.21 and the engine's
+        # own child environment: without the two variables Windows uses to name
+        # where its system libraries live, the interpreter dies before writing any
+        # output -- `Fatal Python error: _Py_HashRandomization_Init: failed to get
+        # random numbers to initialize Python` -- because its startup entropy comes
+        # from a provider DLL resolved through them. uv then reports the interpreter
+        # it just installed as uninspectable, and provisioning stops. The host
+        # interpreter here stands in for the pinned one: same startup, same rule.
+        probe = subprocess.run(
+            [sys.executable, "-c", "import os; print(len(os.urandom(8)))"],
+            env=_child_environment(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(probe.returncode, 0)
+        self.assertEqual(probe.stdout.strip(), "8")
+        if os.name == "nt":
+            carried = {key.lower() for key in _child_environment()}
+            for key in _SYSTEM_LIBRARY_KEYS:
+                self.assertIn(key, carried)
 
 
 if __name__ == "__main__":
