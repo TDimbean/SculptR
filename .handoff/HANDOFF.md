@@ -18,7 +18,35 @@
 
 ## Status
 
-- **Last updated:** 2026-11-21 07:25 -- session 2026-11-21-7fqk (T-047e1 provisioning integrity CLOSED 07:25
+- **Last updated:** 2026-11-21 10:16 -- session 2026-11-21-7fqk (T-047e live provisioning: fixes `685314b`
+  `c59b8e5` `9d9adc5` `fe4857e` `50e3466` `4bc1070`; full suite `Ran 272 tests in 24.8s` `OK`, exit 0;
+  graph `1614 nodes / 4438 edges`).
+  The live run on the CURRENT identity `t-cd8d884f0db763d54b2187018255b390` (12 artifacts, 5 519 090 195 bytes)
+  now runs to the health phase: all three archives fetched at the measured lengths and digests, extracted with
+  completion markers, uv 15 567 875 + CPython 3.10.21 39 567 674 staged-reused, the pinned wheels installed,
+  both environments built (`envs/stack-cpython-3.10-cu124-torch-2.5.1`, `…torch-2.4.0`), and the pinned adapter
+  code copied into each environment's OWN `Lib/site-packages` (the old code wrote to `<env>/site-packages`, a
+  directory no launcher reads -- `_site_of` resolves the layout the environment names). REAL health, from child
+  processes on this machine (not mocked): python 3.10.21, torch 2.5.1+cu124 / 2.4.0+cu124, CUDA 12.4 on
+  `NVIDIA GeForce RTX 3080 Laptop GPU` with a real kernel (32 768 bytes allocated), environment isolation and
+  the pinned distributions verified in place (10 for hunyuan, 3 for hi3d), xformers 0.0.27.post2 running
+  attention on CUDA. TWO profiles still refuse, each with one exact cause: hunyuan -- both adapter imports die
+  on `ModuleNotFoundError: No module named 'skimage'`, because `from skimage import measure` sits in the pinned
+  code (`hy3dshape/hy3dshape/models/autoencoders/surface_extractors.py:19`, `hy3dgen/shapegen/models/autoencoders/surface_extractors.py:19`)
+  and scikit-image is not pinned; hi3d -- `spconv.SparseConvTensor` missing, the installed wheel `spconv_cu124
+  2.3.7` exposes only `ConvAlgo` and `spconv.core.TensorOp` and has no compiled `spconv._core`, while the pinned
+  Hi3DGen code needs `SparseConvTensor`/`SubMConv3d`/`SparseInverseConv3d`/`spconv.pytorch`. Also stale: the
+  optional pin `nvidia-ml-py==12.560.0` is not offered by the index (uv: `No solution found … because there is no
+  version of nvidia-ml-py==12.560.0`; PyPI offers 12.570.86, 12.575.51, 13.580.x … current 13.615.71), so
+  `optional_dependency_skipped` is honest but the pin needs re-pinning. NO inference was run and the runner is
+  NOT Ready: `runner/state.json` says `all_profiles_healthy=false`. Re-pinning scikit-image (or NVML) moves the
+  transfer identity and re-fetches the ~5.26 GB, so that decision is left to the user, not taken silently.
+  Findings not patched: bridge `resume_transfer` submits `download_model` with `model_id="runner"` ->
+  `Unknown model: runner`; the sweep's `_note_resume_stall` refuses a user-requested resume when no byte moved
+  and re-arms 900 s backoff; `stage_reuse` credits without advancing `completed_bytes`, so the progress
+  percentage under-reports.
+
+- **Earlier status:** 2026-11-21 07:25 -- session 2026-11-21-7fqk (T-047e1 provisioning integrity CLOSED 07:25
   `84c8649` + `23420a5` + `00b8a59`; full suite `Ran 267 tests in 24.8s` `OK`, exit 0; graphify `1604 nodes /
   4383 edges / 66 communities`).
   T-047e1 (the two confirmed provisioning failures of T-047e, both measured against the real routes, not

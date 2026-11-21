@@ -164,6 +164,97 @@
   derives its transfer id from the CURRENT manifest. WHY this is recorded as a fact and not as progress:
   the live provisioning run with the corrected manifest was NOT performed this session, so no import,
   model load, health pass or inference claim may be made about this machine.
+- 2026-11-21 An environment's importable code lives where its OWN layout says, not at
+  `<env>/site-packages`. Measured live: the copied geometry code went to `<env>\site-packages` while the uv
+  venv resolves imports from `<env>\Lib\site-packages` (the earlier wheels landed there), so both adapter
+  import checks refused a stack whose code had in fact been copied. `_site_of` resolves `Lib/site-packages`
+  (Windows) or `lib/pythonX.Y/site-packages` (globbed, never guessed) and refuses an environment that names
+  none; the hermetic trees were built at the plain name too, so they now build the platform layout. WHY the
+  import check stays the proof: layout knowledge alone cannot show the search order the launcher builds.
+- 2026-11-21 A health probe must ask a question the pinned build can answer, or it reports about the
+  REQUEST. Measured: `importlib.metadata` exports `PackageNotFoundError`, and the probe's except clause
+  spelled `PackageNotFound`, so an honest optional miss became a crash inside the stdlib
+  (`PackageNotFoundError: No package metadata was found for nvidia-ml-py` then `AttributeError … has no
+  attribute 'PackageNotFound'`); the xformers probe imported `xformers.ops` but read the `xformers` name
+  (NameError), then asked for float32 CPU attention with a head width of 4 and xformers answered
+  `NotImplementedError: No operator found … device=cpu (supported: {cuda})`. The probe now runs attention on
+  CUDA in half precision with a head width of 64 and answers `xformers 0.0.27.post2; torch 2.4.0+cu124`.
+  WHY this is separate from the pins: a refusal of the request told us nothing about the stack.
+- 2026-11-21 The child environment must carry the OS's own location variables -- system libraries AND the
+  user's home (`SystemRoot`/`WINDIR`, `USERPROFILE`/`HOME`) -- under the OS's spelling. Both needs measured:
+  without the libraries the pinned CPython dies at `_Py_HashRandomization_Init: failed to get random
+  numbers` before its first byte (uv then calls the interpreter it installed uninspectable), and without the
+  home `ccimport`, inside the spconv chain, raises `RuntimeError: Could not determine home directory` at
+  `Path.home()`. WHY the isolation intent survives: PATH, PYTHONPATH, VIRTUAL_ENV and PYTHONHOME stay out,
+  so a child still cannot resolve a torch build that is not the pinned one; a location name is not a
+  package path.
+- 2026-11-21 TWO manifest blockers stand between this machine and a healthy runner, each stated with its
+  evidence and NOT taken silently: hunyuan -- the pinned code itself needs scikit-image
+  (`from skimage import measure` at `…/hy3dshape/hy3dshape/models/autoencoders/surface_extractors.py:19` and
+  `…/hy3dgen/shapegen/models/autoencoders/surface_extractors.py:19`), so both adapter import checks answer
+  `No module named 'skimage'`; hi3d -- the installed `spconv_cu124 2.3.7` wheel exposes only `ConvAlgo`
+  and `spconv.core.TensorOp`, has no compiled `spconv._core`, and the pinned Hi3DGen code needs
+  `SparseConvTensor`/`SubMConv3d`/`SparseInverseConv3d`/`import spconv.pytorch`. Pinning scikit-image, or
+  re-pinning spconv to a build that carries its core, moves `artifact_identity` and so the runner transfer
+  identity, i.e. re-fetches ~5.26 GB, which is why the decision is the user's. Also stale: the optional pin
+  `nvidia-ml-py==12.560.0` is not offered by the index (uv: `No solution found … there is no version of
+  nvidia-ml-py==12.560.0`; PyPI offers 12.570.86, 12.575.51, 13.580.x …, current 13.615.71).
+- 2026-11-21 NO inference has been run: provisioning reached the health phase and both profiles refused, so
+  `runner/state.json` keeps `all_profiles_healthy=false` and no weight was loaded. WHAT IS REAL (children on
+  this machine): uv built both venvs, the wheels installed, python 3.10.21, torch 2.5.1+cu124 / 2.4.0+cu124,
+  CUDA 12.4 on `NVIDIA GeForce RTX 3080 Laptop GPU` with a real kernel sum, isolation, 10/3 pinned
+  distributions present, xformers attention on CUDA. WHAT IS SIMULATED: the 272-test suite (canned transports,
+  scratch roots) -- it proves the rules, never this machine's stack.
+
+- 2026-11-21 The pinned CPython 3.10.21 could not start under the child-environment allowlist. Measured
+  with uv and the engine's own `_child_environment()`: the interpreter died before writing one byte --
+  `Fatal Python error: _Py_HashRandomization_Init: failed to get random numbers to initialize Python` --
+  and uv reported the interpreter this pass had just installed as uninspectable, so provisioning stopped
+  at the environment build (`runtime_environment_failed`). Fix (`9d9adc5`): the policy now carries the
+  two variables Windows uses to name where its system libraries live (`SystemRoot`, `Windir`), copied
+  under whatever spelling the OS itself uses. WHY those two and no others: the interpreter's startup
+  entropy comes from a provider DLL resolved through them, and an empty environment fails the same way,
+  so the absence -- not any PYTHON* value -- was the cause; PATH, PYTHONPATH, VIRTUAL_ENV and PYTHONHOME
+  stay out because an inherited one of those would let a child resolve a torch build that is not the
+  pinned one, which is the failure the brief forbids.
+- 2026-11-21 `daemon._runtime` read `provision()`'s return as if its values were profile verdicts, so
+  live provisioning crashed at 09:34:40 with `AttributeError: 'tuple' object has no attribute 'get'`
+  (the value under `profiles` is a tuple). `provision` answers with a summary of the RUN --
+  `profiles`, `environments`, `health`, `artifacts`, `credited_bytes`, `total_bytes` -- and the per-profile
+  verdicts sit under `health`. Fix (`fe4857e`): the provisioning branch now reads `result["health"]`,
+  the same shape the `runtime_health` branch beside it already read from `installer.health()`. WHY the
+  hermetic suite never saw it: no test drives daemon dispatch through `runtime_install` with a provision
+  summary, so this shape contract is guarded only by the live run; adding that harness is left as a
+  coverage note, not a silent patch.
+- 2026-11-21 Promotion is pin-checked before it is credited (`c59b8e5`): `_promote` compares whatever
+  already sits at the final path against the pinned length and digest, and only a copy that matches is
+  accepted; a payload left by an older manifest identity is replaced by the pin-proven copy and the
+  retirement is logged (`stale_payload_replaced`, with both byte counts). WHY a trade is stated here: one
+  path can hold one file, so honoring "never reuse unverified bytes" means the stale copy at that path
+  must be overwritten, and the log is what keeps that decision recoverable; the old records and their
+  payloads were never deleted and their credit was never read.
+- 2026-11-21 The runner channel never fed the documented restart-from-byte-zero rule (`685314b`):
+  provisioning hardcoded `resume_supported=True`, so `hub.download`'s `clean_restart` and the
+  `ResumeUnsupported` refusal could not fire, and every sweep re-stalled the same file
+  (`resume_stalled`, backoff 30/60/120/240/480/900 s). The fix records `resume_supported=False` on the
+  record provisioning owns and reads it back next pass. WHY only that: the rule already exists in
+  `hub.download` and in the `ResumeUnsupported` docstring; the daemon's `_record_pause` marks a job
+  record that runner jobs do not have, so it was left untouched. Findings NOT patched, reported instead:
+  the bridge's `resume_transfer` submits `download_model` with `model_id="runner"`, which the catalog
+  refuses with `Unknown model: runner`; the sweep's loop guard declines a user-requested resume when
+  no byte moved and re-arms the 900 s backoff; `stage_reuse` credits without advancing `completed_bytes`,
+  so the progress percentage under-reports.
+- 2026-11-21 GOTCHA, and it burned a whole repro: pass the interpreter path to uv as ONE argv element
+  with its own quotes (`"C:\...\Blender Foundation\...\python.exe"`). PowerShell word-split an unquoted
+  path at the space inside `Blender Foundation` and uv answered `error: unexpected argument
+  'Foundation\Blender\5.2\...' found` -- a malformed repro, not a uv failure, and reading it as the real
+  cause cost a cycle. Also measured: codeload answers `Content-Length: null`, chunked, and answers a
+  plain 200 to a Range request, which is what makes the byte-range resume refusal real.
+- 2026-11-21 REAL health evidence, live, for the record: the built hunyuan environment
+  (`envs/stack-cpython-3.10-cu124-torch-2.5.1`) answers the engine's own torch probe child with
+  `python 3.10.21`, `torch 2.5.1+cu124`, `cuda_available true`, CUDA `12.4`, device
+  `NVIDIA GeForce RTX 3080 Laptop GPU`, and a real CUDA kernel sum `16773120.0`. That is a child-process
+  observation on this machine, not a mocked result; nothing about model inference has been claimed yet.
 
 ## Gotchas
 

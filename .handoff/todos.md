@@ -66,10 +66,39 @@
          exists but is EMPTY with no completion marker; `envs` and `runner/state.json` are absent, so the
          runner never claimed ready and no adapter marker exists anywhere live. The stale credit is
          unreachable from provisioning (it derives the id from the CURRENT manifest) and nothing was deleted.
-      5. REMAINING: (a) run provisioning live on the new identity -- re-fetches all 12 artifacts, ~5.26 GB
-         (186 GB free on this drive), the two old records keep their payloads; (b) the health checks need
-         uv, the pinned CPython and the pinned wheels to land; (c) CUDA inference only after a health pass.
-         Do not start (b) or (c) before (a) finishes; report which record owns which payload either way.
+      5. DONE 10:16 (session 2026-11-21-7fqk): provisioning ran LIVE on the current identity
+         `t-cd8d884f0db763d54b2187018255b390` to the health phase. Fixes, each measured and committed:
+         `685314b` the runner channel feeds the documented restart-from-zero rule (`resume_supported=False`
+         recorded, `clean_restart` at `adapters/hunyuan3d-2.1` offset 62 914 560); `c59b8e5` promotion is pin-
+         checked, so the 20 802 027-byte hi3dgen payload an older identity left at that path is replaced by the
+         pin-proven 41 828 375-byte copy (`stale_payload_replaced`) and never credited; `9d9adc5` the child
+         environment carries the OS's own location variables (system libraries + user home, under the OS's
+         spelling; PATH/PYTHONPATH/VIRTUAL_ENV/PYTHONHOME stay out); `fe4857e` `daemon._runtime` reads the
+         per-profile verdicts from `result["health"]` (it had read provision's run summary, and a tuple has no
+         `.get`); `50e3466` the adapter code installs into the environment's OWN `Lib/site-packages` (`_site_of`
+         -- `<env>/site-packages` is a directory no launcher reads) and the probes stop crashing
+         (`PackageNotFoundError`, the xformers binding); `4bc1070` the xformers probe asks attention on the
+         device the pinned ops support. Real bytes landed: all three archives at the measured lengths and
+         digests with completion markers, uv 15 567 875 + CPython 3.10.21 39 567 674 reused from a proven stage,
+         the pinned wheels installed, both environments built, the pinned geometry code copied into
+         `Lib/site-packages`.
+      6. BLOCKED 10:16, two exact causes, one decision each (either moves the transfer identity and re-fetches
+         the ~5.26 GB, so neither was taken silently): (a) hunyuan -- `adapter:hunyuan3d-2.1` /
+         `adapter:hunyuan3d-2` refuse with `ModuleNotFoundError: No module named 'skimage'`; `from skimage
+         import measure` is in the PINNED code (`hy3dshape/hy3dshape/models/autoencoders/surface_extractors.py:19`,
+         `hy3dgen/shapegen/models/autoencoders/surface_extractors.py:19`) and scikit-image is pinned nowhere;
+         (b) hi3d -- `spconv` refuses with `AttributeError: module 'spconv' has no attribute 'SparseConvTensor'`:
+         the installed wheel `spconv_cu124 2.3.7` exposes only `ConvAlgo` and `spconv.core.TensorOp` (no compiled
+         `spconv._core`), while the pinned Hi3DGen code needs `SparseConvTensor`/`SubMConv3d`/
+         `SparseInverseConv3d`/`import spconv.pytorch`. Stale pin found in uv's own words: `nvidia-ml-py==12.560.0`
+         is not offered by the index (offers 12.570.86 / 12.575.51 / 13.580.x …, current 13.615.71), so
+         `optional_dependency_skipped` is honest but the pin is wrong.
+      7. REAL health evidence on this machine, from the engine's own child probes: python 3.10.21, torch
+         2.5.1+cu124 / 2.4.0+cu124, CUDA 12.4 on `NVIDIA GeForce RTX 3080 Laptop GPU` with a real kernel
+         (32 768 bytes allocated), environment isolation ok, pinned distributions present at their pinned
+         versions (10 hunyuan / 3 hi3d), xformers 0.0.27.post2 attention on CUDA. `all_profiles_healthy=false`.
+      8. NOT STARTED: CUDA inference -- both profiles unhealthy, so no weights are loaded and no generation is
+         claimed. The 272-test suite is hermetic (canned transports) and proves none of the above.
 - [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
       BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
       command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);
