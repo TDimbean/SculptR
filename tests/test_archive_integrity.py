@@ -34,9 +34,11 @@ from sculptr.engine.runtime_setup import (
     _assert_archive_readable,
     _extract_tar,
 )
+from sculptr.engine.hub import ResumeUnsupported, TransferPaused
 from sculptr.transfers import (
     IntentJournal,
     TransferStateJournal,
+    partial_path,
     staged_path,
     transfer_id,
 )
@@ -322,6 +324,134 @@ class ManifestPinning(unittest.TestCase):
                 self.assertEqual(entry["size"], same["size"])
                 self.assertEqual(entry["sha256"], same["sha256"])
                 self.assertEqual(entry["url"], same["url"])
+
+
+class RouteResume(unittest.TestCase):
+    """A route that answers 200 to a range request records the fact and restarts.
+
+    Measured on 2026-11-21 against the pinned revisions: codeload serves a plain
+    `200` for a `Range` request, so a saved prefix can never be finished by
+    appending. Provisioning owns one durable record -- the identity its own
+    manifest derives -- so the refusal has to be recorded there and handed back
+    to `download` on the next pass; without that the sweep pauses on the same
+    answer forever and these bytes never complete.
+    """
+
+    # A truncated prefix is what matters here, not its size: the canned route
+    # commits part of the container it builds (a 122-byte tar.gz) and stops.
+    PREFIX = 64
+
+    def _pausing(self, whole: bytes, seen: list):
+        prefix = self.PREFIX
+
+        class PausingTransport:
+            def __init__(self, hosts=None, log=None):
+                self.log = log
+
+            def download(self, directory, model_id, remote, hooks, controller, **rest):
+                target = partial_path(directory, model_id, remote.local_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if int(rest["durable_offset"]) == 0:
+                    # A first pass that was cut short: what it fsynced is
+                    # committed, then the transfer parks as a pause.
+                    target.write_bytes(whole[: prefix])
+                    hooks.checkpoint(remote.local_path, prefix, None)
+                    seen.append(dict(rest))
+                    raise TransferPaused("interrupted", "engine stopped mid-file")
+                # The next pass asks for the saved prefix and this route answers
+                # 200 with the whole body, which cannot be appended to a prefix.
+                seen.append(dict(rest))
+                raise ResumeUnsupported(
+                    f"{remote.remote_path}: server ignored the range request",
+                    offset=prefix,
+                    local_path=remote.local_path,
+                )
+
+        return PausingTransport
+
+    def _completing(self, whole: bytes, seen: list):
+        class CompletingTransport:
+            def __init__(self, hosts=None, log=None):
+                self.log = log
+
+            def download(self, directory, model_id, remote, hooks, controller, **rest):
+                seen.append(dict(rest))
+                target = staged_path(directory, model_id, remote.local_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(whole)
+
+        return CompletingTransport
+
+    def _run_pass(self, room: str, transport, events: list) -> str | None:
+        entries = [_entry(size=len(_archive({"pkg/a.py": "print(1)\n" * 900})), sha256=None)]
+        installer = RunnerInstaller(room, IntentJournal(room), TransferStateJournal(room), session_id="s-r")
+        installer._log_event = lambda kind, **fields: events.append((kind, fields.get("path")))
+        code: str | None = None
+        with patch("sculptr.engine.runtime_setup.journal_entries", new=lambda platform, names: entries), \
+             patch("sculptr.engine.runtime_setup.ArtifactClient", new=transport):
+            try:
+                installer.provision(
+                    {"payload": {"profiles": ("hi3d",)}}, lambda *a, **k: None, lambda: False, lambda: False
+                )
+            except (RuntimeSetupError, TransferPaused) as error:
+                code = getattr(error, "reason", None) or getattr(error, "code", None)
+        return code
+
+    def _record(self, room: str) -> dict:
+        entries = [_entry(size=len(_archive({"pkg/a.py": "print(1)\n" * 900})), sha256=None)]
+        return RunnerInstaller(
+            room, IntentJournal(room), TransferStateJournal(room), session_id="s-r"
+        ).states.load(transfer_id(RUNNER_MODEL_ID, entries))
+
+    def test_the_refusal_is_recorded_on_the_record_provisioning_owns(self) -> None:
+        whole = _archive({"pkg/a.py": "print(1)\n" * 900})
+        with tempfile.TemporaryDirectory() as room:
+            events: list = []
+            seen: list = []
+            self.assertEqual(self._run_pass(room, self._pausing(whole, seen), events), "interrupted")
+            self.assertEqual(self._run_pass(room, self._pausing(whole, seen), events), "resume_unsupported")
+            state = self._record(room).get("files", {}).get("adapters/canned", {})
+            # The refusal is a fact about the route, and it is recorded on the one
+            # durable record provisioning owns -- the identity its own manifest
+            # derives -- never on an older record that names the same path.
+            self.assertTrue(state["resume_supported"] is False)
+            self.assertEqual(seen[1]["durable_offset"], self.PREFIX)
+            self.assertEqual(state["offset"], self.PREFIX)
+            self.assertFalse(state.get("installed", False))
+            self.assertFalse(state.get("verified", False))
+            runner_root = Path(room) / ".sculptr" / "runner"
+            # The prefix survives where a transfer keeps an unfinished one: the
+            # payload store's `.part` file. Nothing here deletes a transfer the
+            # user can still recover or re-fetch, and nothing is promoted early.
+            saved = partial_path(runner_root, RUNNER_MODEL_ID, "adapters/canned")
+            self.assertTrue(saved.is_file())
+            self.assertEqual(saved.stat().st_size, self.PREFIX)
+            self.assertFalse((runner_root / "adapters" / "canned").is_file())
+            self.assertIn("resume_unsupported_recorded", [name for name, _ in events])
+
+    def test_the_next_pass_hands_that_fact_back_and_completes(self) -> None:
+        whole = _archive({"pkg/a.py": "print(1)\n" * 900})
+        with tempfile.TemporaryDirectory() as room:
+            seen: list = []
+            self.assertEqual(self._run_pass(room, self._pausing(whole, seen), []), "interrupted")
+            self.assertEqual(self._run_pass(room, self._pausing(whole, seen), []), "resume_unsupported")
+            events: list = []
+            seen_after: list = []
+            code = self._run_pass(room, self._completing(whole, seen_after), events)
+            # The recorded refusal travels to `download`, and the prefix it saved
+            # is still the offset it was handed: nothing was discarded between
+            # the two passes, only the way of continuing changed.
+            self.assertIs(seen_after[-1]["resume_supported"], False)
+            self.assertEqual(seen_after[-1]["durable_offset"], self.PREFIX)
+            self.assertEqual(code, "tool_missing")
+            state = self._record(room).get("files", {}).get("adapters/canned", {})
+            self.assertTrue(state["installed"])
+            self.assertFalse(state["verified"])
+            self.assertTrue(
+                (
+                    Path(room) / ".sculptr" / "runner" / "adapters" / "canned.unpacked" / "pkg" / "a.py"
+                ).is_file()
+            )
 
 
 if __name__ == "__main__":

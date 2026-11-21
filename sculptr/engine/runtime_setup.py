@@ -772,19 +772,45 @@ class RunnerInstaller:
                 hosts=_pinned_hosts(entry["url"]),
                 log=self.log,
             )
-            client.download(
-                self.root,
-                RUNNER_MODEL_ID,
-                remote,
-                hooks,
-                RetryController(),
-                durable_offset=int(state_of_file.get("offset") or 0),
-                etag=state_of_file.get("etag"),
-                total_bytes=int(holder["record"].get("total_bytes") or 0),
-                completed_bytes=int(holder["record"].get("completed_bytes") or 0),
-                retry_allowed=True,
-                resume_supported=True,
-            )
+            try:
+                client.download(
+                    self.root,
+                    RUNNER_MODEL_ID,
+                    remote,
+                    hooks,
+                    RetryController(),
+                    durable_offset=int(state_of_file.get("offset") or 0),
+                    etag=state_of_file.get("etag"),
+                    total_bytes=int(holder["record"].get("total_bytes") or 0),
+                    completed_bytes=int(holder["record"].get("completed_bytes") or 0),
+                    retry_allowed=True,
+                    # A pause recorded `resume_supported=False` for this path: the server
+                    # answered 200 to a range request, so it cannot resume this file. The
+                    # model channel already hands that recorded fact to `download`; the
+                    # runner channel must hand it too, or every sweep pauses again on the
+                    # same answer and these bytes never complete. `download` then rewrites
+                    # from byte zero (`_stream` truncates at the offset), keeping the file.
+                    resume_supported=bool(state_of_file.get("resume_supported", True)),
+                )
+            except ResumeUnsupported as error:
+                # The refusal is a fact about the route, not about this attempt, so it
+                # is recorded on the durable record that the next pass reads. The pause
+                # still travels to the job: every fsynced byte stays and the engine
+                # resumes when the backoff says the transfer is ready.
+                holder["record"] = self.states.mark_file(
+                    holder["record"],
+                    local_path,
+                    resume_supported=False,
+                )
+                self._log_event(
+                    "resume_unsupported_recorded",
+                    path=local_path,
+                    saved_prefix=int(error.offset),
+                    severity="warning",
+                    note="server answered 200 to a range request; the next pass "
+                    "rewrites this file from byte zero",
+                )
+                raise
             holder["record"] = self.states.mark_file(
                 holder["record"],
                 local_path,
