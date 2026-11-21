@@ -536,12 +536,19 @@ import torch
 import xformers
 from xformers.ops import memory_efficient_attention
 
-result = {"xformers": getattr(xformers, "__version__", "unknown")}
-query = torch.randn(1, 8, 4, dtype=torch.float32)
-result["attention_cpu"] = memory_efficient_attention(query, query, query).shape
-if torch.cuda.is_available():
-    device = query.cuda()
-    result["attention_cuda"] = memory_efficient_attention(device, device, device).shape
+result = {"xformers": getattr(xformers, "__version__", "unknown"), "torch": torch.__version__}
+# The question the stack can answer: attention on the device the pinned ops
+# support, in the layout they accept. Asked for float32 CPU tensors with a head
+# width of 4, xformers 0.0.27 answers with its own refusal --
+# `NotImplementedError: No operator found for memory_efficient_attention_forward
+# … device=cpu (supported: {'cuda'})` -- which is a statement about the request,
+# not about this build; the worker runs on CUDA, so CUDA + half precision with a
+# head width of 64 is what proves the backend is usable here.
+device = "cuda" if torch.cuda.is_available() else "cpu"
+precision = torch.float16 if device == "cuda" else torch.float32
+query = torch.randn(1, 8, 4, 64, dtype=precision, device=device)
+result["device"] = device
+result["attention_shape"] = list(memory_efficient_attention(query, query, query).shape)
 print(json.dumps(result))
 """
 
