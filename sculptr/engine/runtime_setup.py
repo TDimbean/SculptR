@@ -28,6 +28,7 @@ the other.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -326,39 +327,26 @@ def _assert_archive_readable(archive: Path, expected_bytes: int | None = None) -
     return "; ".join(reasons) or None
 
 
-def _assert_archive_readable(archive: Path, expected_bytes: int | None = None) -> str | None:
-    """Read the whole pinned container before anything is written, and say what is wrong.
+def _payload_matches_pin(path: Path, size: int | None, sha256: str | None) -> bool:
+    """Say whether the bytes already at `path` are the bytes this pass pinned.
 
-    Extraction is destructive and one-sided: the first half of a truncated gzip
-    expands happily and the refusal only appears at the last member, which leaves
-    a partial tree that looks like an installed adapter and an `EOFError` that
-    reaches the daemon as an unexpected crash. This pass keeps a container the
-    route announced shorter than its body -- a wrong pinned length, which is what
-    a git archive route is most likely to get, since it publishes no byte length
-    of its own -- from looking like a completed artifact, and it keeps the cause
-    in one string the job state and the log can both show. The return is that
-    cause, or None when the container reads to its end.
+    A file sitting at a manifest path is not proof of anything on its own: an
+    earlier pass under an older manifest identity installed a payload for a
+    different revision at the very same path, and reusing that file would carry
+    unverified bytes into an install that claims the pinned revision. The cheap
+    length gate comes first, and only a digest this pass was told to expect can
+    settle the claim -- which is paid for when a re-fetch already happened, not
+    on every pass, because an artifact the journal credits is never re-fetched.
     """
-    reasons = []
-    if expected_bytes is not None and archive.stat().st_size != expected_bytes:
-        reasons.append(
-            f"the payload holds {archive.stat().st_size} bytes against a pinned {expected_bytes}"
-        )
-
-    def _probe(name: str) -> None:
-        # The probe reads the compressed stream through to its end. A gzip member
-        # header that is missing at the point where the stream stops is the only
-        # honest description of a container that was cut short.
-        with tarfile.open(name, "r:*") as bundle:
-            for _member in bundle:
-                pass
-
-    try:
-        _probe(str(archive))
-    except Exception as error:
-        message = str(error).strip() or type(error).__name__
-        reasons.append(f"the container cannot be read to its end: {message}")
-    return "; ".join(reasons) or None
+    if size is not None and path.stat().st_size != size:
+        return False
+    if sha256 is None:
+        return True
+    running = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            running.update(block)
+    return running.hexdigest() == sha256
 
 
 def _extract_zip(archive: Path, destination: Path) -> Path:
@@ -734,7 +722,9 @@ class RunnerInstaller:
             if state_of_file.get("installed") or state_of_file.get("verified"):
                 # Idempotent start: a completed package is credited, not fetched
                 # again, and its bytes were already counted from the journal.
-                payload = self._promote(local_path)
+                payload = self._promote(
+                    local_path, size=entry.get("size"), sha256=entry.get("sha256")
+                )
                 installed[entry["artifact_id"]] = str(payload)
                 # The unpack is guarded by its own completion marker, so a pass
                 # that died mid-extraction gets its tools back instead of being
@@ -820,7 +810,11 @@ class RunnerInstaller:
                 verified=bool(remote.sha256),
                 installed=True,
             )
-            payload = self._promote(local_path)
+            payload = self._promote(
+                local_path,
+                size=int(remote.size) if remote.size else None,
+                sha256=remote.sha256,
+            )
             installed[entry["artifact_id"]] = str(payload)
             self._unpack_or_retry(entry, payload, local_path, holder, damaged)
         if unannounced:
@@ -997,19 +991,45 @@ class RunnerInstaller:
                 note="credit dropped for an unreadable container; payload bytes kept",
             )
 
-    def _promote(self, local_path: str) -> Path:
+    def _promote(self, local_path: str, *, size: int | None = None,
+                 sha256: str | None = None) -> Path:
         """Move the verified staged copy onto the manifest's own path.
 
         `hub.download` stops at `.staged` because a model install promotes a
         whole manifest at once; provisioning consumes one artifact before it
         unpacks it, so that one hop happens here, once and atomically. A re-run
-        finds the final file already in place and credits it without a copy.
+        finds the final file already in place and credits it without a copy --
+        but only when those bytes are the bytes this pass was pinned to get. An
+        older manifest identity installed a payload for a different revision at
+        the same path, and handing that file forward would install bytes no
+        digest in this pass ever proved while claiming the pinned revision. When
+        the pin says the file in place is not the one this pass verified, the
+        verified copy this pass downloaded replaces it, and the replacement is
+        logged because it retires bytes a reader could otherwise count on.
         """
         final = contained_path(self.root, local_path)
-        if final.is_file() and not final.is_symlink():
-            return final
         staged = staged_path(self.root, RUNNER_MODEL_ID, local_path)
-        if not staged.is_file() or staged.is_symlink():
+        staged_ready = staged.is_file() and not staged.is_symlink()
+        if final.is_file() and not final.is_symlink():
+            if _payload_matches_pin(final, size, sha256):
+                return final
+            if not staged_ready:
+                raise RuntimeSetupError(
+                    "artifact_not_staged",
+                    f"{local_path}: the file in place does not match the pin and no "
+                    "verified copy is staged to replace it; press Repair to re-provision it",
+                    artifact=local_path,
+                )
+            self._log_event(
+                "stale_payload_replaced",
+                path=local_path,
+                found_bytes=final.stat().st_size,
+                pinned_bytes=size,
+                severity="warning",
+                note="a payload installed under an older manifest identity held this "
+                     "path; the copy verified against the pin this pass replaces it",
+            )
+        elif not staged_ready:
             raise RuntimeSetupError(
                 "artifact_not_staged",
                 f"{local_path}: the verified copy is not staged where the transport left it; "

@@ -429,6 +429,47 @@ class RouteResume(unittest.TestCase):
             self.assertFalse((runner_root / "adapters" / "canned").is_file())
             self.assertIn("resume_unsupported_recorded", [name for name, _ in events])
 
+    def test_a_payload_left_by_an_older_pin_is_replaced_and_never_reused(self) -> None:
+        whole = _archive({"pkg/a.py": "print(1)\n" * 900})
+        digest = hashlib.sha256(whole).hexdigest()
+        with tempfile.TemporaryDirectory() as room:
+            runner_root = Path(room) / ".sculptr" / "runner"
+            final = runner_root / "adapters" / "canned"
+            final.parent.mkdir(parents=True, exist_ok=True)
+            # What an earlier pass under an older manifest identity left at this
+            # very path: bytes for another revision, credited in another record.
+            final.write_bytes(whole[:16])
+            staged = staged_path(runner_root, RUNNER_MODEL_ID, "adapters/canned")
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(whole)
+            events: list = []
+            installer = RunnerInstaller(
+                room, IntentJournal(room), TransferStateJournal(room), session_id="s-p"
+            )
+            installer._log_event = lambda kind, **fields: events.append(kind)
+            payload = installer._promote("adapters/canned", size=len(whole), sha256=digest)
+            self.assertEqual(str(payload), str(final))
+            # The copy this pass verified against the pin is what stands there now.
+            self.assertEqual(final.stat().st_size, len(whole))
+            self.assertEqual(final.read_bytes(), whole)
+            self.assertIn("stale_payload_replaced", events)
+        with tempfile.TemporaryDirectory() as room:
+            runner_root = Path(room) / ".sculptr" / "runner"
+            final = runner_root / "adapters" / "canned"
+            final.parent.mkdir(parents=True, exist_ok=True)
+            final.write_bytes(whole)
+            installer = RunnerInstaller(
+                room, IntentJournal(room), TransferStateJournal(room), session_id="s-p"
+            )
+            events = []
+            installer._log_event = lambda kind, **fields: events.append(kind)
+            # Bytes that answer to this pass's pin are credited without a copy --
+            # the idempotent restart the runner relies on stays intact.
+            payload = installer._promote("adapters/canned", size=len(whole), sha256=digest)
+            self.assertEqual(str(payload), str(final))
+            self.assertEqual(final.read_bytes(), whole)
+            self.assertEqual(events, [])
+
     def test_the_next_pass_hands_that_fact_back_and_completes(self) -> None:
         whole = _archive({"pkg/a.py": "print(1)\n" * 900})
         with tempfile.TemporaryDirectory() as room:
