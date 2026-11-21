@@ -272,6 +272,31 @@ def _child_environment(**extra: str) -> dict[str, str]:
     return environment
 
 
+def _probe_environment() -> dict[str, str]:
+    """The environment a health-probe child runs under.
+
+    Same isolation as `_child_environment` -- PYTHONHOME, PYTHONPATH and VIRTUAL_ENV
+    stay out, so a child can never resolve a search order that is not the pinned
+    environment's -- plus the one variable that a pinned wheel's import needs and
+    that no interpreter lookup depends on: PATH, which here carries the OS's value
+    while the interpreter itself is named by absolute path. Measured 2026-11-21 with
+    pymeshlab in the built hunyuan environment: `pymeshlab/__init__.py` line 9
+    rewrites `os.environ['PATH']` and raises `KeyError: 'PATH'` when the variable is
+    absent, and the pinned adapter code imports it eagerly
+    (`hy3dshape/__init__.py` line 16 -> `postprocessors.py` line 20 `import pymeshlab`,
+    same in `hy3dgen/shapegen`), so both adapter import checks died before a line of
+    our own code ran. A probe child resolves no tool of ours; install steps keep the
+    stricter `_child_environment`, where uv is named by absolute path and proved to
+    work without PATH.
+    """
+    environment = _child_environment()
+    for key, value in os.environ.items():
+        if key.lower() == "path" and value:
+            environment["PATH"] = value
+            break
+    return environment
+
+
 def _spawn(argv, *, cwd: Path, env: dict[str, str], timeout: float = RUNTIME_SUBPROCESS_TIMEOUT):
     """Run one child tool to completion, capturing its result.
 
@@ -516,17 +541,42 @@ print(json.dumps({
 }))
 """
 
+# The public 2.x API lives in the `spconv.pytorch` namespace, and 2.3.7 renamed the
+# feature buffer from `feats` to `features`. `import spconv` alone answers the top-level
+# package (AlgoHint, ConvAlgo, core_cc, pytorch, …) and has no SparseConvTensor; measured
+# with spconv_cu124 2.3.7 in the built hi3d environment, whose wheel owns
+# spconv/core_cc.cp310-win_amd64.pyd, so the compiled core is present -- what failed before
+# was the probe's namespace, not the wheel. This probe now runs a real CUDA convolution
+# through both directions and reports the shapes the kernels answered. Measured pairing in
+# 2.3.7: SparseInverseConv3d pairs with SparseConv3d (`inverse conv can only be used with
+# standard conv and pool ops` on a SubMConv3d output), so the inverse leg runs on the
+# standard conv and SubMConv3d is proven forward-only here.
 _SPCONV_CODE = """
 import json
 import torch
-import spconv
+import spconv.pytorch as spconv
+from spconv.__version__ import __version__
 
-result = {"spconv": spconv.__version__, "torch": torch.__version__}
+result = {"spconv": __version__, "torch": torch.__version__}
 if torch.cuda.is_available():
-    indices = torch.tensor([[0, 0, 0]], dtype=torch.int32, device="cuda")
-    features = torch.randn(1, 1, dtype=torch.float32, device="cuda")
-    tensor = spconv.SparseConvTensor(features, indices, [1, 1, 1], 1)
+    features = torch.randn(16, 8, dtype=torch.float32, device="cuda")
+    indices = torch.tensor(
+        [[0, x, y, z] for x in range(4) for y in range(4) for z in range(4)][:16],
+        dtype=torch.int32,
+        device="cuda",
+    )
+    tensor = spconv.SparseConvTensor(features, indices, [8, 8, 8], 1)
+    subm = spconv.SubMConv3d(8, 16, 3, indice_key="subm").cuda()
     result["tensor_built"] = True
+    result["subm_shape"] = list(subm(tensor).features.shape)
+    tensor = spconv.SparseConvTensor(features, indices, [8, 8, 8], 1)
+    conv = spconv.SparseConv3d(8, 16, 3, indice_key="pair").cuda()
+    out = conv(tensor)
+    inverse = spconv.SparseInverseConv3d(16, 8, 3, indice_key="pair").cuda()
+    result["conv_shape"] = list(out.features.shape)
+    result["inverse_shape"] = list(inverse(out).features.shape)
+    result["dense_shape"] = list(out.dense().shape)
+    result["dense_sum"] = float(out.dense().sum())
 print(json.dumps(result))
 """
 
@@ -1555,7 +1605,7 @@ class RunnerInstaller:
         code_value, out, err = _spawn(
             [str(interpreter), "-E", "-u", "-c", code],
             cwd=self.root,
-            env=_child_environment(),
+            env=_probe_environment(),
             timeout=RUNTIME_SUBPROCESS_TIMEOUT,
         )
         if code_value != 0 or not out:

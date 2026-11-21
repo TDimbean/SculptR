@@ -15,6 +15,7 @@ adapter trees are stubs, and no uv, network or GPU runs.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -28,9 +29,11 @@ from sculptr.engine import inference_runner, sculptr_hunyuan_backend
 from sculptr.engine.runtime_setup import (
     STATE_FILE,
     RunnerInstaller,
+    _SPCONV_CODE,
     _adapter_probe_code,
     _dependency_probe_code,
     _dependency_shortfall,
+    _probe_environment,
 )
 
 ADAPTER_CALL_MARK = "importlib.import_module"
@@ -124,7 +127,11 @@ class DeclaredPins(unittest.TestCase):
         code = _dependency_probe_code("hunyuan")
         payload = _run_probe_code(code, {"numpy": "1.26.4", "pillow": "11.1.0"})
         deficits, notes = _dependency_shortfall(payload)
-        self.assertEqual(len(deficits), 9)
+        # Counted against what the manifest declares now, not a number frozen here:
+        # a re-pinned profile (scikit-image joined the hunyuan pins on 2026-11-21)
+        # must not turn a name-the-shortfall rule into a stale arithmetic claim.
+        declared = len(runtime_manifest.PROFILES["hunyuan"]["pypi_pins"])
+        self.assertEqual(len(deficits), declared - 1)
         self.assertIn("pillow pinned 11.0.0, this environment carries 11.1.0", deficits)
         self.assertIn("trimesh pinned 4.5.3, absent from this environment", deficits)
         self.assertNotIn("numpy pinned 1.26.4", " ".join(deficits))
@@ -137,7 +144,8 @@ class DeclaredPins(unittest.TestCase):
         })
         deficits, notes = _dependency_shortfall(payload)
         self.assertEqual(deficits, ())
-        self.assertEqual(notes, ("nvidia-ml-py pinned 12.560.0, not installed",))
+        name, _, version = runtime_manifest.PROFILES["hi3d"]["optional_pypi_pins"][0].partition("==")
+        self.assertEqual(notes, (f"{name} pinned {version}, not installed",))
 
 
 class ProbeChildTruth(unittest.TestCase):
@@ -448,6 +456,46 @@ class RecheckedHealth(unittest.TestCase):
             outcome = installer.health(("hunyuan",))
         self.assertFalse(outcome["hunyuan"]["healthy"])
         self.assertIn("environment", outcome["hunyuan"]["failed"])
+
+
+class ProbeChildEnvironment(unittest.TestCase):
+    """What a probe child starts under, and the shape of the code it runs.
+
+    The spconv chain reached `ccimport` -> `Path.home()` and pymeshlab rewrote
+    `os.environ['PATH']` at import; both needs are measured, so one case here runs
+    the host interpreter as a REAL child process under the same environment -- no
+    uv, no network, no GPU, but the startup itself is not canned.
+    """
+
+    def test_a_probe_child_carries_the_path_a_pinned_wheel_needs(self):
+        environment = _probe_environment()
+        self.assertIn("PATH", environment)
+        self.assertNotIn("PYTHONPATH", {key.upper() for key in environment})
+        self.assertNotIn("PYTHONHOME", {key.upper() for key in environment})
+        self.assertNotIn("VIRTUAL_ENV", {key.upper() for key in environment})
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os; print(len(os.environ['PATH']) > 0, "
+                "'PYTHONPATH' in os.environ, 'VIRTUAL_ENV' in os.environ)",
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(probe.returncode, 0)
+        path_present, python_path, virtual_env = probe.stdout.split()
+        self.assertEqual(path_present, "True")
+        self.assertEqual(python_path, "False")
+        self.assertEqual(virtual_env, "False")
+
+    def test_the_spconv_probe_asks_the_public_namespace_on_cuda(self):
+        self.assertIn("import spconv.pytorch as spconv", _SPCONV_CODE)
+        for symbol in ("SparseConvTensor", "SubMConv3d", "SparseConv3d", "SparseInverseConv3d"):
+            self.assertIn(symbol, _SPCONV_CODE)
+        self.assertIn('device="cuda"', _SPCONV_CODE)
+        self.assertNotIn("\nimport spconv\n", f"\n{_SPCONV_CODE}")
 
 
 if __name__ == "__main__":
