@@ -104,8 +104,9 @@
          2.5.1+cu124 (hunyuan) / 2.4.0+cu124 (hi3d), CUDA 12.4 on `NVIDIA GeForce RTX 3080 Laptop GPU` with
          a real kernel (32 768 bytes allocated), pinned distributions present at their pinned versions (11
          hunyuan / 3 hi3d), xformers 0.0.27.post2 attention on CUDA (attention_shape [1,8,4,64]), both
-         adapters importable. Probe children exit 0; `runner/state.json` reads all_profiles_healthy=true
-         as of 22:1x (written by the health recheck path, runtime_setup.py:1747).
+         adapters importable. Probe children exit 0; `runner/state.json` per profile reads healthy=true with
+         failed=[] (the driver's summary over those profiles is true; the file has no all-profiles key) and
+         weights_downloaded=false, written by the health recheck path (runtime_setup.py:1747).
       8. NOT STARTED: CUDA inference -- no weights loaded, no generation claimed, despite 7 being healthy.
          The suite (274 tests) is hermetic with canned transports and proves none of the live evidence.
       9. OPEN 22:57 (new blocker this increment), the runner transfer never reports complete:

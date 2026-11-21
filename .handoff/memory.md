@@ -1100,8 +1100,10 @@
 - 2026-11-21 `SparseConvTensor` has no `is_subm` attribute and `SubMConv3d` output cannot feed
   `SparseInverseConv3d`; the probe's inspection readouts that guessed those crashed and were dropped.
 - 2026-11-21 `runner/state.json` healthy verdicts came from `installer.health()` (the recheck path writes
-  STATE_FILE at runtime_setup.py:1747). A driver whose client lifetime is short never sees a provisioning
-  job reach `completed`; those jobs end `paused interrupted engine_interrupted`.
+  STATE_FILE at runtime_setup.py:1747); that file stores per-profile healthy/failed and weights_downloaded,
+  so an "all profiles healthy" reading is computed by the reader, not a key inside it. A driver whose
+  client lifetime is short never sees a provisioning job reach `completed`; those jobs end
+  `paused interrupted engine_interrupted`.
 - 2026-11-21 Transfer completion is not derivable from the job: the record keeps
   `completed_bytes 2 942 941 239 / total_bytes 5 519 090 195` while all 12 files read `verified: true` --
   reused files never advance the counter (see todos item 9).

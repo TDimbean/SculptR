@@ -21,8 +21,9 @@
 - **Last updated:** 2026-11-21 22:57 -- session 2026-11-21-7fqk (T-047e runtime-health remediation;
   commits `ea817e7` probe/env honesty + `10c4e16` pin corrections; suite `Ran 274 tests in 24.9s` `OK`,
   exit 0; graph `graphify update .` run after the code commits).
-  BOTH profiles now read healthy live: `runner/state.json` says `all_profiles_healthy=true` and each
-  profile's `failed` list is empty. The 10:16 entry below claimed hi3d spconv was blocked by the wheel;
+  BOTH profiles now read healthy live: `runner/state.json` carries, per profile, `healthy: true` with an
+  empty `failed` list (the summary the driver computes over those profiles is true; the file itself has no
+  all-profiles key), and `weights_downloaded: false`. The 10:16 entry below claimed hi3d spconv was blocked by the wheel;
   that reading was WRONG and this increment proved it -- `spconv_cu124-2.3.7` RECORD (108 entries) owns
   `spconv/core_cc.cp310-win_amd64.pyd`, the compiled core (the old filter looked for lines ending in
   `.pyd`, but RECORD lines end `,<hash>,<mode>`). The probe was the lie: it asked `import spconv` and read
