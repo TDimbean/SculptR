@@ -615,9 +615,27 @@ PROFILES: dict[str, dict[str, Any]] = {
             "tqdm==4.66.5",
             "transformers==4.48.0",
             "pymeshlab==2022.2.post3",
+            # Measured 2026-11-21: the pinned adapter code needs both of these at
+            # import time -- `from skimage import measure` at
+            # hy3dshape/models/autoencoders/surface_extractors.py:19 (and the same
+            # line in hy3dgen/shapegen), and `hy3dshape/__init__.py:16` ->
+            # `postprocessors.py:20 import pymeshlab`, whose own __init__ rewrites
+            # os.environ['PATH']. Without scikit-image the adapter import checks
+            # answered ModuleNotFoundError: No module named 'skimage'; with it
+            # pinned, uv resolved 0.25.2 for cp310 (plus its own transitive wheels:
+            # imageio 2.38.0, lazy_loader 0.6, scipy 1.15.3, tifffile 2025.5.10)
+            # and both geometry packages imported in the built environment.
+            "scikit-image==0.25.2",
         ),
         "optional_pypi_pins": (
-            "nvidia-ml-py==12.560.0",
+            # Measured 2026-11-21: the index offers no nvidia-ml-py 12.560.0 at all
+            # (uv: `No solution found … because there is no version of nvidia-ml-py
+            # ==12.560.0`), so the pin was stale, not the environment: it names a
+            # published release now and still installs -- uv resolved and installed
+            # 13.615.71 in the cp310 hi3d environment (pynvml.py present). Optional
+            # by design: a missing monitor binding is a detail, never a readiness
+            # blocker, and the health pass reports it separately from the pins.
+            "nvidia-ml-py==13.615.71",
             "einops==0.8.0",
             "opencv-python==4.10.0.84",
             "omegaconf==2.3.0",
@@ -645,7 +663,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "adapters": ("hi3dgen",),
         "license_rule": "mit",
         "pypi_pins": ("numpy==1.26.4", "pillow==11.0.0", "trimesh==4.5.3"),
-        "optional_pypi_pins": ("nvidia-ml-py==12.560.0",),
+        "optional_pypi_pins": ("nvidia-ml-py==13.615.71",),
         # The old list carried a "hub" check, and this profile pins no
         # huggingface_hub at all: that check was a claim about a dependency nobody
         # here promised, and it kept failing for a reason no repair can answer.
