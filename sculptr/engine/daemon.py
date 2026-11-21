@@ -1110,7 +1110,11 @@ class EngineDaemon:
                 writer.update("completed", "uninstalled", "Runner environments removed")
                 return
             result = installer.provision(command, report, cancelled, paused)
-            unhealthy = [name for name, info in (result or {}).items() if not (info or {}).get("healthy")]
+            # provision answers with a summary of the run; the per-profile verdicts
+            # live under "health", which is the only thing that may mark the runner
+            # Ready. Reading the summary itself as profiles crashed the job.
+            outcome = (result or {}).get("health") or {}
+            unhealthy = [name for name, info in outcome.items() if not (info or {}).get("healthy")]
             if unhealthy:
                 # Transfer bytes completed; the runner is still not Ready. Claiming
                 # otherwise would advertise support the health checks refused.
