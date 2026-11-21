@@ -26,7 +26,7 @@ from sculptr.engine import sculptr_hunyuan_backend
 from sculptr.engine.runtime_setup import (
     RuntimeSetupError,
     RunnerInstaller,
-    _SYSTEM_LIBRARY_KEYS,
+    _OS_LOCATION_KEYS,
     _child_environment,
 )
 from sculptr.runtime import journal_entries
@@ -70,10 +70,23 @@ def _manifest(platform: str) -> list[dict]:
     return [entry for entry in journal_entries(platform, ("hunyuan",))]
 
 
+def _site_dir(env_dir: Path) -> Path:
+    """Where this platform's venv keeps importable code -- the layout `_site_of` obeys.
+
+    `<env>/site-packages` is not a layout a real environment has: a Windows venv
+    keeps its packages under `Lib/site-packages` and a POSIX venv under
+    `lib/pythonX.Y/site-packages`, so a fake tree built at the plain name would
+    prove only that the copy rule ran, not that the environment can import.
+    """
+    if os.name == "nt":
+        return env_dir / "Lib" / "site-packages"
+    return env_dir / "lib" / "python3.10" / "site-packages"
+
+
 class InstallRules(unittest.TestCase):
     def _prepare(self, models_root: str, platform: str) -> Path:
         env_dir = _runner_root(models_root) / "envs" / HUNYUAN_STACK
-        (env_dir / "site-packages").mkdir(parents=True, exist_ok=True)
+        _site_dir(env_dir).mkdir(parents=True, exist_ok=True)
         for entry in _manifest(platform):
             if entry.get("kind") != "source_archive":
                 continue
@@ -96,7 +109,7 @@ class InstallRules(unittest.TestCase):
                 ("hunyuan",),
                 env_dir,
             )
-            site = env_dir / "site-packages"
+            site = _site_dir(env_dir)
             # 2.1's package is the INNER directory of the repository, installed
             # under the plain importable name; the outer namespace directory
             # stays out, so nothing is nested that would need a sys.path fix.
@@ -128,7 +141,7 @@ class InstallRules(unittest.TestCase):
             platform = "nt-x86_64"
             installer = _installer(models_root)
             env_dir = _runner_root(models_root) / "envs" / HUNYUAN_STACK
-            (env_dir / "site-packages").mkdir(parents=True, exist_ok=True)
+            _site_dir(env_dir).mkdir(parents=True, exist_ok=True)
             entries = _manifest(platform)
             for entry in entries:
                 if entry.get("kind") != "source_archive":
@@ -139,7 +152,7 @@ class InstallRules(unittest.TestCase):
             installer._install_adapters(
                 lambda *three: None, {"record": {"manifest": entries}}, ("hunyuan",), env_dir
             )
-            site = env_dir / "site-packages"
+            site = _site_dir(env_dir)
             self.assertTrue((site / "hy3dshape" / "pipelines.py").is_file())
             self.assertTrue((site / "hy3dgen" / "shapegen" / "pipelines.py").is_file())
             for code in runtime_manifest.PROFILES["hunyuan"]["adapters"]:
@@ -152,7 +165,7 @@ class InstallRules(unittest.TestCase):
             env_dir = self._prepare(models_root, platform)
             holder = {"record": {"manifest": _manifest(platform)}}
             installer._install_adapters(lambda *three: None, holder, ("hunyuan",), env_dir)
-            site = env_dir / "site-packages"
+            site = _site_dir(env_dir)
             installed = site / "hy3dshape" / "pipelines.py"
             first = installed.read_text(encoding="utf-8")
             # A later repair pass finds the marker and leaves the environment
@@ -207,7 +220,7 @@ class InstallRules(unittest.TestCase):
             platform = "nt-x86_64"
             installer = _installer(models_root)
             env_dir = _runner_root(models_root) / "envs" / "stack-hi3d"
-            (env_dir / "site-packages").mkdir(parents=True, exist_ok=True)
+            _site_dir(env_dir).mkdir(parents=True, exist_ok=True)
             entries = [entry for entry in journal_entries(platform, ("hi3d",))]
             events: list[str] = []
             installer._log_event = lambda kind, **fields: events.append(
@@ -220,14 +233,14 @@ class InstallRules(unittest.TestCase):
                 env_dir,
             )
             self.assertEqual(events, ["adapter_unpack_only:hi3dgen"])
-            self.assertEqual(sorted((env_dir / "site-packages").iterdir()), [])
+            self.assertEqual(sorted(_site_dir(env_dir).iterdir()), [])
 
     def test_adapter_never_transferred_is_refused_actionably(self) -> None:
         with tempfile.TemporaryDirectory() as models_root:
             platform = "nt-x86_64"
             installer = _installer(models_root)
             env_dir = _runner_root(models_root) / "envs" / HUNYUAN_STACK
-            (env_dir / "site-packages").mkdir(parents=True, exist_ok=True)
+            _site_dir(env_dir).mkdir(parents=True, exist_ok=True)
             entries = tuple(
                 entry for entry in _manifest(platform) if entry["kind"] != "source_archive"
             )
@@ -389,24 +402,34 @@ class ChildEnvironment(unittest.TestCase):
 
     def test_a_child_survives_the_environment_the_policy_hands_it(self) -> None:
         # Measured on 2026-11-21 against the pinned CPython 3.10.21 and the engine's
-        # own child environment: without the two variables Windows uses to name
-        # where its system libraries live, the interpreter dies before writing any
+        # own child environment: without the variables the OS uses to name where
+        # its system libraries live, the interpreter dies before writing any
         # output -- `Fatal Python error: _Py_HashRandomization_Init: failed to get
         # random numbers to initialize Python` -- because its startup entropy comes
-        # from a provider DLL resolved through them. uv then reports the interpreter
-        # it just installed as uninspectable, and provisioning stops. The host
-        # interpreter here stands in for the pinned one: same startup, same rule.
+        # from a provider DLL resolved through them, and uv then reports the
+        # interpreter it just installed as uninspectable. Without the user's home
+        # the very next thing a pinned wheel does fails: ccimport, inside the
+        # spconv chain, raises `RuntimeError: Could not determine home directory`
+        # at `Path.home()`. The host interpreter here stands in for the pinned
+        # one: same startup, same home rule.
         probe = subprocess.run(
-            [sys.executable, "-c", "import os; print(len(os.urandom(8)))"],
+            [
+                sys.executable,
+                "-c",
+                "import os, pathlib; "
+                "print(len(os.urandom(8)), len(str(pathlib.Path.home())))",
+            ],
             env=_child_environment(),
             capture_output=True,
             text=True,
         )
         self.assertEqual(probe.returncode, 0)
-        self.assertEqual(probe.stdout.strip(), "8")
-        if os.name == "nt":
-            carried = {key.lower() for key in _child_environment()}
-            for key in _SYSTEM_LIBRARY_KEYS:
+        entropy, home = probe.stdout.split()
+        self.assertEqual(entropy, "8")
+        self.assertNotEqual(home, "0")
+        carried = {key.lower() for key in _child_environment()}
+        for key in _OS_LOCATION_KEYS:
+            if any(name.lower() == key and value for name, value in os.environ.items()):
                 self.assertIn(key, carried)
 
 

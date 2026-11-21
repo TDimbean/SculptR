@@ -117,16 +117,20 @@ _CHILD_ENV_BASE = {
     "PIP_NO_CACHE_DIR": "1",
 }
 
-# Windows names where its system libraries live with two variables every process
-# gets. A pinned CPython build draws its startup entropy through a provider DLL
-# resolved from them: hand them out and the interpreter dies before printing a
+# Windows names two things every ordinary process gets and that a pinned child
+# still needs. First, where its system libraries live (`SystemRoot`, `WINDIR`):
+# a pinned CPython build draws its startup entropy through a provider DLL
+# resolved from them, and without them the interpreter dies before printing a
 # single byte -- `Fatal Python error: _Py_HashRandomization_Init: failed to get
 # random numbers to initialize Python` -- which reaches the engine as uv
-# refusing to inspect the interpreter this pass just installed. Carrying them
-# names the system libraries; it does not open the user's shell, so PATH,
-# PYTHONPATH and VIRTUAL_ENV stay out and a torch build that is not the pinned
+# refusing to inspect the interpreter this pass just installed. Second, the
+# user's own home (`USERPROFILE`, or `HOME` elsewhere): a wheel that keeps its
+# global config under `Path.home()` raises `RuntimeError: Could not determine
+# home directory` at import, which is what killed the spconv chain through
+# ccimport. Carrying these names two locations, not the user's shell: PATH,
+# PYTHONPATH and VIRTUAL_ENV stay out, so a torch build that is not the pinned
 # one still cannot be resolved.
-_SYSTEM_LIBRARY_KEYS = ("systemroot", "windir")
+_OS_LOCATION_KEYS = ("systemroot", "windir", "userprofile", "home")
 
 
 def _host_of(url: str) -> str:
@@ -255,11 +259,14 @@ def _child_environment(**extra: str) -> dict[str, str]:
 
     Nothing from the user's shell is inherited: an inherited PATH, PYTHONPATH or
     VIRTUAL_ENV would let the child resolve a torch build that is not the pinned
-    one, which is exactly the failure the brief forbids.
+    one, which is exactly the failure the brief forbids. The exception is the
+    pair of locations the OS itself names -- its system libraries and the user's
+    home -- copied under the OS's own spelling, which is what a pinned
+    interpreter needs to start and a pinned wheel needs to import.
     """
     environment = {key: value for key, value in _CHILD_ENV_BASE.items() if value}
     for key, value in os.environ.items():
-        if key.lower() in _SYSTEM_LIBRARY_KEYS and value:
+        if key.lower() in _OS_LOCATION_KEYS and value:
             environment[key] = value
     environment.update({key: value for key, value in extra.items() if value})
     return environment
@@ -526,6 +533,7 @@ print(json.dumps(result))
 _XFORMERS_CODE = """
 import json
 import torch
+import xformers
 from xformers.ops import memory_efficient_attention
 
 result = {"xformers": getattr(xformers, "__version__", "unknown")}
@@ -558,7 +566,7 @@ present = {}
 for name in [entry[0] for entry in pins] + [entry[0] for entry in optional]:
     try:
         present[name] = metadata.distribution(name).version
-    except metadata.PackageNotFound:
+    except metadata.PackageNotFoundError:
         present[name] = None
 print(json.dumps({"pins": pins, "optional": optional, "present": present}))
 """
@@ -641,6 +649,27 @@ def _dependency_shortfall(payload: dict) -> tuple[tuple[str, ...], tuple[str, ..
     ]
     return tuple(deficits), tuple(notes)
 
+
+
+def _site_of(environment: Path) -> Path | None:
+    """The site-packages that an environment's own layout names, or None.
+
+    ``<env>/site-packages`` is not a layout any real environment has: a Windows
+    venv keeps its importable code under ``Lib/site-packages``, while a
+    directory of that same name at the environment root is read by nothing, and
+    a POSIX venv keeps it under ``lib/pythonX.Y/site-packages``. Installing to
+    the plain name put the pinned adapter code OUTSIDE the search order the
+    environment's launcher builds, and the adapter import check then refused a
+    stack whose code had in fact been copied. The version-specific directory is
+    globbed, never guessed, and the import check stays the real proof.
+    """
+    windows = environment / "Lib" / "site-packages"
+    if windows.is_dir():
+        return windows
+    for candidate in sorted((environment / "lib").glob("python*/site-packages")):
+        if candidate.is_dir():
+            return candidate
+    return None
 
 
 class RunnerInstaller:
@@ -1296,7 +1325,15 @@ class RunnerInstaller:
         ``.unpacked`` tree stay on disk, a completed install carries its own
         marker, and a re-run credits it without touching the environment.
         """
-        site = env_dir / "site-packages"
+        site = _site_of(Path(env_dir))
+        if site is None:
+            raise RuntimeSetupError(
+                "environment_site_missing",
+                f"the environment {Path(env_dir).name} carries no site-packages its own layout "
+                f"names (Lib/site-packages on Windows, lib/pythonX.Y/site-packages elsewhere): "
+                f"the pinned adapter code has nowhere inside this environment to install.",
+                artifact=Path(env_dir).name,
+            )
         manifest = tuple(holder["record"].get("manifest") or ())
         codes = tuple(dict.fromkeys(
             code
@@ -1422,18 +1459,23 @@ class RunnerInstaller:
                     if "torch" not in checks:
                         checks["torch"] = self._probe(interpreter, _TORCH_CODE, "torch")
                     result = checks["torch"]
+                    # The envelope says the child ran and what it answered overall;
+                    # the versions, the device and the byte counts are the child's
+                    # own payload. Reading them off the envelope is what turned a
+                    # passing child into a failed profile and left torch at null.
+                    reported = checks["torch"].get("payload") or {}
                     if name == "python":
                         result = {
-                            "ok": bool(result.get("python")),
-                            "detail": f"interpreter reports {result.get('python') or 'nothing'}",
+                            "ok": bool(reported.get("python")),
+                            "detail": f"interpreter reports {reported.get('python') or 'nothing'}",
                         }
                     elif name == "cuda":
                         result = {
-                            "ok": bool(result.get("cuda_available")),
+                            "ok": bool(reported.get("cuda_available")),
                             "detail": (
-                                f"CUDA {result.get('cuda')} on {result.get('device')}, "
-                                f"kernel allocated {result.get('allocated_bytes')} bytes"
-                                if result.get("cuda_available")
+                                f"CUDA {reported.get('cuda')} on {reported.get('device')}, "
+                                f"kernel allocated {reported.get('allocated_bytes')} bytes"
+                                if reported.get("cuda_available")
                                 else "torch reports no usable CUDA device"
                             ),
                         }
@@ -1442,7 +1484,7 @@ class RunnerInstaller:
                         interpreter,
                         _SPCONV_CODE if name == "spconv" else _XFORMERS_CODE,
                         name,
-                        cross=torch_version(checks.get("torch")),
+                        cross=torch_version((checks.get("torch") or {}).get("payload") or {}),
                     )
                 elif name == "dependencies":
                     result = self._probe(
@@ -1483,14 +1525,15 @@ class RunnerInstaller:
                     # pinned generation whose own package graph cannot import is not
                     # a capability this build may advertise.
                     failed = failed + (name,)
+            reported = (checks.get("torch") or {}).get("payload") or {}
             results[profile] = {
                 "healthy": not failed,
                 "failed": failed,
                 "checks": checks,
-                "torch": checks.get("torch", {}).get("torch"),
-                "cuda": checks.get("torch", {}).get("cuda"),
-                "cuda_available": checks.get("torch", {}).get("cuda_available"),
-                "device": checks.get("torch", {}).get("device"),
+                "torch": reported.get("torch"),
+                "cuda": reported.get("cuda"),
+                "cuda_available": reported.get("cuda_available"),
+                "device": reported.get("device"),
             }
         return results
 

@@ -42,11 +42,13 @@ def _run_probe_code(code: str, distributions: dict[str, str]) -> dict:
 
     The real lookup would read the distributions THIS test interpreter sits in,
     which says nothing about the pinned environment, so the stub answers exactly
-    the (name -> version) pairs the case wants and raises ``PackageNotFound``
-    otherwise -- the same contract the child's own metadata lookup has.
+    the (name -> version) pairs the case wants and raises ``PackageNotFoundError``
+    otherwise -- the same contract the child's own metadata lookup has, under the
+    name ``importlib.metadata`` actually exports (an older stub spelled it
+    ``PackageNotFound``, which is what hid the probe code's own typo).
     """
 
-    class _PackageNotFound(Exception):
+    class _PackageNotFoundError(Exception):
         pass
 
     class _Distribution:
@@ -55,11 +57,13 @@ def _run_probe_code(code: str, distributions: dict[str, str]) -> dict:
 
     def distribution(name: str):
         if name not in distributions:
-            raise _PackageNotFound(name)
+            raise _PackageNotFoundError(name)
         return _Distribution(distributions[name])
 
     stub = types.SimpleNamespace(
-        metadata=types.SimpleNamespace(distribution=distribution, PackageNotFound=_PackageNotFound)
+        metadata=types.SimpleNamespace(
+            distribution=distribution, PackageNotFoundError=_PackageNotFoundError
+        )
     )
 
     printed: list[str] = []
