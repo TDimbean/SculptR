@@ -70,6 +70,7 @@ from ..transfers import (
     INSTALLED,
     PAUSED_STATE,
     QUEUED,
+    RETRYING,
     VERIFYING,
     IntentJournal,
     TransferStateJournal,
@@ -290,47 +291,151 @@ def _member_name(name: str) -> str | None:
     return cleaned
 
 
+def _assert_archive_readable(archive: Path, expected_bytes: int | None = None) -> str | None:
+    """Read the whole pinned container before anything is written, and say what is wrong.
+
+    Extraction is destructive and one-sided: the first half of a truncated gzip
+    expands happily and the refusal only appears at the last member, which leaves
+    a partial tree that looks like an installed adapter and an `EOFError` that
+    reaches the daemon as an unexpected crash. This pass keeps a container the
+    route announced shorter than its body -- a wrong pinned length, which is what
+    a git archive route is most likely to get, since it publishes no byte length
+    of its own -- from looking like a completed artifact, and it keeps the cause
+    in one string the job state and the log can both show. The return is that
+    cause, or None when the container reads to its end.
+    """
+    reasons = []
+    if expected_bytes is not None and archive.stat().st_size != expected_bytes:
+        reasons.append(
+            f"the payload holds {archive.stat().st_size} bytes against a pinned {expected_bytes}"
+        )
+
+    def _probe(name: str) -> None:
+        # The probe reads the compressed stream through to its end. A gzip member
+        # header that is missing at the point where the stream stops is the only
+        # honest description of a container that was cut short.
+        with tarfile.open(name, "r:*") as bundle:
+            for _member in bundle:
+                pass
+
+    try:
+        _probe(str(archive))
+    except Exception as error:
+        message = str(error).strip() or type(error).__name__
+        reasons.append(f"the container cannot be read to its end: {message}")
+    return "; ".join(reasons) or None
+
+
+def _assert_archive_readable(archive: Path, expected_bytes: int | None = None) -> str | None:
+    """Read the whole pinned container before anything is written, and say what is wrong.
+
+    Extraction is destructive and one-sided: the first half of a truncated gzip
+    expands happily and the refusal only appears at the last member, which leaves
+    a partial tree that looks like an installed adapter and an `EOFError` that
+    reaches the daemon as an unexpected crash. This pass keeps a container the
+    route announced shorter than its body -- a wrong pinned length, which is what
+    a git archive route is most likely to get, since it publishes no byte length
+    of its own -- from looking like a completed artifact, and it keeps the cause
+    in one string the job state and the log can both show. The return is that
+    cause, or None when the container reads to its end.
+    """
+    reasons = []
+    if expected_bytes is not None and archive.stat().st_size != expected_bytes:
+        reasons.append(
+            f"the payload holds {archive.stat().st_size} bytes against a pinned {expected_bytes}"
+        )
+
+    def _probe(name: str) -> None:
+        # The probe reads the compressed stream through to its end. A gzip member
+        # header that is missing at the point where the stream stops is the only
+        # honest description of a container that was cut short.
+        with tarfile.open(name, "r:*") as bundle:
+            for _member in bundle:
+                pass
+
+    try:
+        _probe(str(archive))
+    except Exception as error:
+        message = str(error).strip() or type(error).__name__
+        reasons.append(f"the container cannot be read to its end: {message}")
+    return "; ".join(reasons) or None
+
+
 def _extract_zip(archive: Path, destination: Path) -> Path:
-    """Unpack an archive under the runner root, refusing traversal."""
-    destination.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as bundle:
-        for info in bundle.infolist():
-            # A zip entry keeps its unix mode in the upper external_attr bits.
-            # A symlink there is refused because extraction would follow it and
-            # could write outside the destination; traversal names are refused
-            # by the same check.
-            mode = info.external_attr >> 16
-            if _member_name(info.filename) is None or (mode and (mode & 0o170000) == 0o120000):
+    """Unpack an archive under the runner root, refusing traversal and truncation."""
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            for info in bundle.infolist():
+                # A zip entry keeps its unix mode in the upper external_attr bits.
+                # A symlink there is refused because extraction would follow it and
+                # could write outside the destination; traversal names are refused
+                # by the same check.
+                mode = info.external_attr >> 16
+                if _member_name(info.filename) is None or (mode and (mode & 0o170000) == 0o120000):
+                    raise RuntimeSetupError(
+                        "archive_unsafe",
+                        f"{archive.name}: member {info.filename} would write outside its directory",
+                        artifact=str(archive),
+                    )
+            broken = bundle.testzip()
+            if broken is not None:
+                # A member whose payload disagrees with its own CRC record: the
+                # transfer proved the bytes of the whole file, so this names
+                # corruption that no digest could have caught.
                 raise RuntimeSetupError(
-                    "archive_unsafe",
-                    f"{archive.name}: member {info.filename} would write outside its directory",
+                    "archive_corrupt",
+                    f"{archive.name}: member {broken} fails its own CRC record",
                     artifact=str(archive),
                 )
-        bundle.extractall(destination)
+            # Only now, and only once the container proved whole: a refusal above
+            # must not leave an empty tree that a later pass could read as an
+            # installed adapter.
+            destination.mkdir(parents=True, exist_ok=True)
+            bundle.extractall(destination)
+    except (OSError, EOFError, zipfile.BadZipFile) as error:
+        raise RuntimeSetupError(
+            "archive_corrupt",
+            f"{archive.name}: the container cannot be read: {str(error).strip() or 'no detail'}",
+            artifact=str(archive),
+        ) from error
     return destination
 
 
 def _extract_tar(archive: Path, destination: Path) -> Path:
-    """Unpack a tar archive under the runner root, refusing traversal."""
-    destination.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, "r:*") as bundle:
-        members = []
-        for member in bundle.getmembers():
-            if _member_name(member.name) is None or not (
-                member.isreg() or member.isdir() or member.issym()
-            ):
-                raise RuntimeSetupError(
-                    "archive_unsafe",
-                    f"{archive.name}: member {member.name} is not a plain file or directory",
-                    artifact=str(archive),
-                )
-            members.append(member)
-        try:
-            bundle.extractall(destination, members=members, filter="tar")
-        except TypeError:
-            # An interpreter without the extract filter still gets the same
-            # protection: every member name was validated above.
-            bundle.extractall(destination, members=members)
+    """Unpack a tar archive under the runner root, refusing traversal and truncation."""
+    try:
+        with tarfile.open(archive, "r:*") as bundle:
+            members = []
+            # Iterating the archive rather than collecting a member list reads the
+            # compressed stream to its end before a single byte is written: a
+            # container that stops early fails here, with nothing extracted,
+            # instead of half-filling the destination and then crashing mid-pass.
+            for member in bundle:
+                if _member_name(member.name) is None or not (
+                    member.isreg() or member.isdir() or member.issym()
+                ):
+                    raise RuntimeSetupError(
+                        "archive_unsafe",
+                        f"{archive.name}: member {member.name} is not a plain file or directory",
+                        artifact=str(archive),
+                    )
+                members.append(member)
+            # Iterating rather than collecting `getmembers()` reads the stream
+            # while validating, so a container that stops early fails here with
+            # nothing written rather than after half a tree exists.
+            destination.mkdir(parents=True, exist_ok=True)
+            try:
+                bundle.extractall(destination, members=members, filter="tar")
+            except TypeError:
+                # An interpreter without the extract filter still gets the same
+                # protection: every member name was validated above.
+                bundle.extractall(destination, members=members)
+    except (OSError, EOFError, tarfile.TarError) as error:
+        raise RuntimeSetupError(
+            "archive_corrupt",
+            f"{archive.name}: the container cannot be read: {str(error).strip() or 'no detail'}",
+            artifact=str(archive),
+        ) from error
     return destination
 
 
@@ -620,6 +725,7 @@ class RunnerInstaller:
         )
         installed: dict[str, str] = {}
         unannounced: list[str] = []
+        damaged: list[str] = []
         for entry in entries:
             if cancelled():
                 raise CancelledError()
@@ -634,7 +740,7 @@ class RunnerInstaller:
                 # that died mid-extraction gets its tools back instead of being
                 # told the artifact is already in place while nothing was ever
                 # extracted.
-                self._unpack(entry, payload)
+                self._unpack_or_retry(entry, payload, local_path, holder, damaged)
                 continue
             remote = _ArtifactRemote(
                 url=entry["url"],
@@ -680,11 +786,17 @@ class RunnerInstaller:
                 resume_supported=True,
             )
             holder["record"] = self.states.mark_file(
-                holder["record"], local_path, verified=True, installed=True
+                holder["record"],
+                local_path,
+                # `verified` is the claim that the bytes were checked against a
+                # pinned digest, and only a pinned digest can support it: a payload
+                # that matched an announced length is complete, not verified.
+                verified=bool(remote.sha256),
+                installed=True,
             )
             payload = self._promote(local_path)
             installed[entry["artifact_id"]] = str(payload)
-            self._unpack(entry, payload)
+            self._unpack_or_retry(entry, payload, local_path, holder, damaged)
         if unannounced:
             raise RuntimeSetupError(
                 "artifact_without_length",
@@ -692,6 +804,16 @@ class RunnerInstaller:
                 "cannot be measured or completed: " + ", ".join(unannounced)
                 + ". Re-pin the manifest revision against the upstream release.",
                 artifact=", ".join(unannounced),
+            )
+        if damaged:
+            raise RuntimeSetupError(
+                "artifact_corrupt",
+                "These pinned payloads could not be read as complete archives, so no "
+                "adapter tree was installed for them: " + ", ".join(damaged) + ". Retry "
+                "re-fetches their bytes; if the same length and the same refusal repeat, "
+                "the pinned length no longer matches what the route publishes and the "
+                "manifest must be re-pinned against it.",
+                artifact=", ".join(damaged),
             )
         environments = self._build_environments(report, holder, profiles)
         health = self._health(report, holder, profiles, environments)
@@ -796,11 +918,58 @@ class RunnerInstaller:
         marker = destination / ".sculptr-unpacked"
         if marker.exists():
             return
+        reason = _assert_archive_readable(archive_path, int(entry.get("size") or 0) or None)
+        if reason:
+            raise RuntimeSetupError(
+                "archive_corrupt",
+                f"{archive_path.name}: {reason}; no tree was written",
+                artifact=str(archive_path),
+            )
         if archive_path.name.lower().endswith(".zip"):
             _extract_zip(archive_path, destination)
         else:
             _extract_tar(archive_path, destination)
         marker.touch()
+
+    def _unpack_or_retry(
+        self, entry: Mapping[str, Any], payload: Path, local_path: str,
+        holder: MutableMapping[str, Any], damaged: list[str],
+    ) -> None:
+        """Unpack, and refuse to leave an unreadable archive credited.
+
+        A container that cannot be read to its end is not a completed artifact:
+        it installed no tree, its bytes prove nothing about the tree they would
+        produce, and leaving it `installed` would let every resume re-extract the
+        same truncated payload forever. So the credit is dropped -- the next
+        attempt re-fetches those bytes with the reason this attempt found -- while
+        the payload file itself is kept: nothing here destroys a download the
+        user could still recover. The refusal is recorded on the durable record
+        with the reason, because `the container cannot be read to its end` and
+        `the payload is short of its pinned length` need different repairs.
+        """
+        try:
+            self._unpack(entry, payload)
+        except RuntimeSetupError as failure:
+            if failure.code != "archive_corrupt":
+                raise
+            damaged.append(entry["artifact_id"])
+            holder["record"] = self.states.mark_file(
+                holder["record"], local_path, verified=False, installed=False, staged=False
+            )
+            holder["record"] = self.states.update(
+                holder["record"],
+                state=RETRYING,
+                phase="artifact_corrupt",
+                message=redact(failure.message)[:400],
+                error_code="artifact_corrupt",
+            )
+            self._log_event(
+                "artifact_corrupt",
+                artifact=entry["artifact_id"],
+                path=local_path,
+                severity="warning",
+                note="credit dropped for an unreadable container; payload bytes kept",
+            )
 
     def _promote(self, local_path: str) -> Path:
         """Move the verified staged copy onto the manifest's own path.
@@ -1014,6 +1183,35 @@ class RunnerInstaller:
                 environments[profile] = dict(record)
         return environments
 
+    def _member_base(self, unpacked: Path, members: tuple[str, ...]) -> tuple[Path, list[str]]:
+        """Where the pinned member paths sit inside an unpacked archive.
+
+        The member contract in ``ADAPTERS`` states paths relative to the
+        repository, because that is the level upstream's own relative imports
+        mean. A codeload tarball, measured on all three pinned routes on
+        2026-11-21, roots its whole tree at one directory named
+        ``<repo>-<revision>/`` above that level -- a name the contract cannot
+        carry, since it is derived from the revision the manifest pins
+        separately. So the base is whichever level holds every pinned member:
+        the unpacked root first, then that one directory below it. The return is
+        that base plus the members missing at every level tried, so a refusal
+        still names what the tree lost.
+        """
+        wanted = tuple(members)
+        if not unpacked.is_dir():
+            return unpacked, list(wanted)
+        bases = [unpacked]
+        bases += [child for child in sorted(unpacked.iterdir()) if child.is_dir()]
+        for base in bases:
+            if all((base / member).exists() for member in wanted):
+                return base, []
+        missing = [
+            member
+            for member in wanted
+            if not any((base / member).exists() for base in bases)
+        ]
+        return unpacked, missing
+
     def _install_adapters(self, report, holder, group, env_dir) -> None:
         """Install the pinned adapter code into the environment's own site-packages.
 
@@ -1079,11 +1277,7 @@ class RunnerInstaller:
                     artifact=code,
                 )
             unpacked = Path(str(contained_path(self.root, source["local_path"])) + ".unpacked")
-            absent = [
-                member
-                for member in tuple(adapter.get("members") or ())
-                if not (unpacked / member).exists()
-            ]
+            base, absent = self._member_base(unpacked, tuple(adapter.get("members") or ()))
             if absent:
                 raise RuntimeSetupError(
                     "adapter_tree_incomplete",
@@ -1101,7 +1295,7 @@ class RunnerInstaller:
                 f"Installing the {adapter['import_package']} code into the environment",
             )
             for source_name, destination in contract:
-                origin = unpacked / source_name
+                origin = base / source_name
                 target = site / destination
                 try:
                     if origin.is_dir():
