@@ -22,6 +22,17 @@ Nothing here is a guess. An artifact whose digest was never published is not
 listed; ``size: None`` means only that the host did not answer ``Content-Length``
 for that object, which the installer accounts for as an unannounced transfer
 instead of inventing a total.
+
+The three ``source_archive`` artifacts are the exception, and they were re-read
+on 2026-11-21 after provisioning proved their old pins unusable: a git archive
+route answers with no ``Content-Length`` at all, so its length cannot be
+announced and its digest is not published. Both were obtained by streaming the
+pinned commit route -- hi3dgen twice, with the same byte count and the same
+digest both times -- and the measured values are enforced at transfer time like
+every other pin. They stay ``verified=False`` because the number came from our
+own fetch and not from upstream: a digest mismatch on one of them means the
+route's bytes changed, i.e. the pin must be re-measured, not that one download
+damaged a file.
 """
 
 from __future__ import annotations
@@ -80,9 +91,18 @@ def _artifact(
     source: str = "",
     optional: bool = False,
     verified: bool = True,
+    verified_on: str = PIN_VERIFIED_ON,
     note: str = "",
 ) -> dict[str, Any]:
-    """Build one manifest entry with the keys the installer and tests expect."""
+    """Build one manifest entry with the keys the installer and tests expect.
+
+    ``verified`` answers only whether the upstream host published the digest: an
+    artifact whose digest WE measured by streaming its pinned route is honest as
+    ``verified=False`` with a real digest pinned, because a mismatch on it means
+    the route changed rather than that a fetch damaged a file. ``verified_on``
+    carries the date a value was read, so a pin re-measured later than the rest
+    does not inherit the older date.
+    """
     return {
         "artifact_id": artifact_id,
         "kind": kind,
@@ -97,7 +117,7 @@ def _artifact(
         "source": source,
         "optional": optional,
         "verified": verified,
-        "verified_on": PIN_VERIFIED_ON,
+        "verified_on": verified_on,
         "note": note,
     }
 
@@ -141,8 +161,8 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             artifact_id="hi3dgen-source",
             kind="source_archive",
             url="https://codeload.github.com/bytedance/Hi3DGen/tar.gz/2b12d057e82bdeb751edfe7fab82632f7df2c7ba",
-            sha256=None,
-            size=20802027,
+            sha256="5a5b8e87440fc433ead435874781a270f8fee66da4374309b618471a5e5b4111",
+            size=41828375,
             revision="2b12d057e82bdeb751edfe7fab82632f7df2c7ba",
             target="adapters/hi3dgen",
             profiles=("hi3d",),
@@ -151,17 +171,23 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             source="GitHub commits API for bytedance/Hi3DGen",
             verified=False,
             note=(
-                "Pinned to a commit revision; the archive digest is published no "
-                "upstream, so it is verified by revision and content length at "
-                "transfer time, and the installer reports that no digest exists."
+                "Pinned to a commit revision; the route publishes no digest and no "
+                "byte length, so both values above were measured by streaming this "
+                "pinned commit route twice on 2026-11-21 and agreeing both times. "
+                "They are our observation, not an upstream publication -- that is why "
+                "`verified` stays False -- so a digest mismatch means the route's "
+                "bytes changed and the pin needs re-measuring, not that one download "
+                "damaged a file. The unpacked tree is still checked against the member "
+                "contract in ADAPTERS, and a container that cannot be read to its end "
+                "is refused before any tree is written."
             ),
         ),
         _artifact(
             artifact_id="hunyuan3d-2.1-source",
             kind="source_archive",
             url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tar.gz/82920d643c0dc2f7bfd7255f45f62d386edfe60c",
-            sha256=None,
-            size=None,
+            sha256="c26df8019841e8715095e680ba72907a515c101a95ad0d4c6ba0553e8b5732b6",
+            size=154420177,
             revision="82920d643c0dc2f7bfd7255f45f62d386edfe60c",
             target="adapters/hunyuan3d-2.1",
             profiles=("hunyuan",),
@@ -170,18 +196,23 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2.1",
             verified=False,
             note=(
-                "The 2.1 geometry package (hy3dshape) pinned to a commit revision; a git "
-                "archive publishes no digest and no byte length, so the transfer is measured "
-                "from the length the release CDN announces and the unpacked tree is verified "
-                "against the member contract in ADAPTERS before any code is installed."
+                "The 2.1 geometry package (hy3dshape) pinned to a commit revision. The "
+                "route publishes no digest and no byte length, so the length and digest "
+                "above were measured by streaming it on 2026-11-21 and are enforced at "
+                "transfer time: a mismatch means the route changed, which is a pin to "
+                "re-measure, not a download that damaged a file. The unpacked tree is "
+                "checked against the member contract in ADAPTERS before any code is "
+                "installed, and a container that cannot be read to its end is refused "
+                "without writing a partial tree. The old pin carried no length at all, "
+                "which is why this artifact used to refuse with `artifact_without_length`."
             ),
         ),
         _artifact(
             artifact_id="hunyuan3d-2-source",
             kind="source_archive",
             url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2/tar.gz/f8db63096c8282cb27354314d896feba5ba6ff8a",
-            sha256=None,
-            size=None,
+            sha256="52b7c9647e457f9b4055e3488e06e675117eae01d6c48b28d8ec1b869a697b2c",
+            size=80170129,
             revision="f8db63096c8282cb27354314d896feba5ba6ff8a",
             target="adapters/hunyuan3d-2",
             profiles=("hunyuan",),
@@ -190,9 +221,13 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2",
             verified=False,
             note=(
-                "The 2.0 geometry package (hy3dgen.shapegen) pinned to a commit revision, for "
-                "the hunyuan_mv catalog identity; verified by revision and by the member "
-                "contract, the same way the 2.1 archive is."
+                "The 2.0 geometry package (hy3dgen.shapegen) pinned to a commit revision, "
+                "for the hunyuan_mv catalog identity. The route publishes no digest and no "
+                "byte length, so the length and the digest above are our own measurement "
+                "from streaming this pinned route on 2026-11-21, enforced at transfer time "
+                "like the 2.1 archive's. The unpacked tree is checked against the member "
+                "contract in ADAPTERS, and a container that cannot be read to its end is "
+                "refused without writing a partial tree."
             ),
         ),
         _artifact(
@@ -341,8 +376,8 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             artifact_id="hi3dgen-source",
             kind="source_archive",
             url="https://codeload.github.com/bytedance/Hi3DGen/tar.gz/2b12d057e82bdeb751edfe7fab82632f7df2c7ba",
-            sha256=None,
-            size=20802027,
+            sha256="5a5b8e87440fc433ead435874781a270f8fee66da4374309b618471a5e5b4111",
+            size=41828375,
             revision="2b12d057e82bdeb751edfe7fab82632f7df2c7ba",
             target="adapters/hi3dgen",
             profiles=("hi3d",),
@@ -350,13 +385,26 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             license="mit",
             source="GitHub commits API for bytedance/Hi3DGen",
             verified=False,
+            note=(
+                "Pinned to a commit revision; the route publishes no digest and no "
+                "byte length, so both values above were measured by streaming this "
+                "pinned commit route twice on 2026-11-21 and agreeing both times. "
+                "They are our observation, not an upstream publication -- that is why "
+                "`verified` stays False -- so a digest mismatch means the route's "
+                "bytes changed and the pin needs re-measuring, not that one download "
+                "damaged a file. The unpacked tree is still checked against the member "
+                "contract in ADAPTERS, and a container that cannot be read to its end "
+                "is refused before any tree is written. The route is the same one the "
+                "Windows manifest carries, so the length and digest agree across "
+                "platforms; only the dependency differs."
+            ),
         ),
         _artifact(
             artifact_id="hunyuan3d-2.1-source",
             kind="source_archive",
             url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tar.gz/82920d643c0dc2f7bfd7255f45f62d386edfe60c",
-            sha256=None,
-            size=None,
+            sha256="c26df8019841e8715095e680ba72907a515c101a95ad0d4c6ba0553e8b5732b6",
+            size=154420177,
             revision="82920d643c0dc2f7bfd7255f45f62d386edfe60c",
             target="adapters/hunyuan3d-2.1",
             profiles=("hunyuan",),
@@ -364,13 +412,24 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             license="tencent-hunyuan-community",
             source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2.1",
             verified=False,
+            note=(
+                "The 2.1 geometry package (hy3dshape) pinned to a commit revision. The "
+                "route publishes no digest and no byte length, so the length and digest "
+                "above were measured by streaming it on 2026-11-21 and are enforced at "
+                "transfer time: a mismatch means the route changed, which is a pin to "
+                "re-measure, not a download that damaged a file. The unpacked tree is "
+                "checked against the member contract in ADAPTERS before any code is "
+                "installed, and a container that cannot be read to its end is refused "
+                "without writing a partial tree. The old pin carried no length at all, "
+                "which is why this artifact used to refuse with `artifact_without_length`."
+            ),
         ),
         _artifact(
             artifact_id="hunyuan3d-2-source",
             kind="source_archive",
             url="https://codeload.github.com/Tencent-Hunyuan/Hunyuan3D-2/tar.gz/f8db63096c8282cb27354314d896feba5ba6ff8a",
-            sha256=None,
-            size=None,
+            sha256="52b7c9647e457f9b4055e3488e06e675117eae01d6c48b28d8ec1b869a697b2c",
+            size=80170129,
             revision="f8db63096c8282cb27354314d896feba5ba6ff8a",
             target="adapters/hunyuan3d-2",
             profiles=("hunyuan",),
@@ -378,6 +437,15 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             license="tencent-hunyuan-community",
             source="GitHub commits API for Tencent-Hunyuan/Hunyuan3D-2",
             verified=False,
+            note=(
+                "The 2.0 geometry package (hy3dgen.shapegen) pinned to a commit revision, "
+                "for the hunyuan_mv catalog identity. The route publishes no digest and no "
+                "byte length, so the length and the digest above are our own measurement "
+                "from streaming this pinned route on 2026-11-21, enforced at transfer time "
+                "like the 2.1 archive's. The unpacked tree is checked against the member "
+                "contract in ADAPTERS, and a container that cannot be read to its end is "
+                "refused before any tree is written."
+            ),
         ),
         _artifact(
             artifact_id="torch-2.5.1-cu124-linux",
