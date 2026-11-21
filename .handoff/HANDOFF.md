@@ -18,7 +18,51 @@
 
 ## Status
 
-- **Last updated:** 2026-11-21 00:10 -- session 2026-11-20-h4jx (T-047f CLOSED at 23:58: one
+- **Last updated:** 2026-11-21 01:57 -- session 2026-11-21-wq4c (T-047g CLOSED 01:35 `2b26838`, T-047d
+  CLOSED 01:57 `97e1909`; full suite `Ran 250 tests in 24.9s` `OK`, exit 0; graphify `1569 nodes / 4276
+  edges / 66 communities`).
+  T-047g (health honesty + capability honesty): the dependency probe is generated PER PROFILE from THAT
+  profile's own `pypi_pins`/`optional_pypi_pins` (`_pinned_distributions` refuses a pin without `==`,
+  `_dependency_probe_code`, `_dependency_shortfall` → deficits `"<name> pinned <v>, absent from this
+  environment"` / `"<name> pinned <v>, this environment carries <found>"`, optional miss is a note), so
+  hi3d no longer demands a `huggingface_hub` it never pinned and no profile is called ready on pins that
+  never landed; adapter importability is probed from `ADAPTERS[code]["import_package"]` (`adapter:<code>`
+  check, `importlib.import_module` in the same child) so the 2.1-at-`transformers==4.48.0` floor is
+  answered at import time and not assumed; an unknown health-check name refuses
+  (`health check <name> has no probe`) instead of reusing another probe; hi3d's `health_checks` lost the
+  `hub` over-claim. Capability layer: `BACKEND_MODULES = {"generate": ...}` ONLY, `BackendCapabilityUnsupported`
+  refuses an unmapped action BEFORE environment work, the geometry backend declares
+  `CAPABILITIES = frozenset({"generate"})`, and the failure state carries `phase="capability"`,
+  `error_code="backend_capability_refused"`, exit 2 -- `repaint_texture` can no longer resolve to code
+  that only reads images and writes meshes. `protocol.py` + UI still SHOW the Repaint/Enhance buttons
+  (unchanged; that is UI work, deferred) -- only the worker refuses. Stability: `health()` passes the
+  recorded `directory` and `_health` reads `environments[profile].get("directory")`, so a persisted record
+  naming an interpreter without a directory reports an honest environment failure instead of raising
+  inside the daemon at startup.
+  T-047d (live, verified by reading it back): installed extension mirrored from the repo -- 22 files
+  hash-pairwise equal, `extra`/`missing` empty, both `__pycache__` trees cleared (`sync_live_copy.py`).
+  Engine restarted exactly as the bridge spawns it (pid 17448, new session `1b200a8435df…`):
+  `authority_scrubbed files=2 keys=6` -- only the two runner records held deprecated authority keys, the
+  other four were not rewritten (idempotent), and ZERO log lines carry a removed key as a field, so no
+  removed value was ever logged. Orphaned-transfer rule settled in code, not by a note: `hub.download`
+  refused to credit a complete staged copy on a size match alone (that credited an interrupted transfer's
+  bytes to a later transfer whose manifest had moved) -- reuse now requires `_digest_matches`, the same
+  rule `_final_matches` uses, and logs `staged_identity_unproven` before transferring again; with no pinned
+  digest (a git source archive publishes none) nothing is ever credited, and no existing bytes are deleted.
+  Live cost + faults the run exposed (carried into T-047e, see its entry in `todos.md`): codeload archive
+  routes publish NO `Content-Length` → the two new `source_archive` artifacts fail `announce_size` →
+  `artifact_without_length` refusal, hunyuan profile unavailable; `hi3dgen`'s pinned `size=20802027` is
+  SHORT of its real archive → `_extract_tar` `EOFError` (truncated gzip) on every resume, job `failed`
+  with `error_code="engine_error"`; the runner store now holds 5.35 GB across 3 949 files (orphan's
+  2.60 GB + the new identity's re-fetched 2.60 GB, nothing deleted, no cross-identity credit); engine
+  stayed alive through the failing job and the sweep backoff escalated `resume_stalled` 30/60/120 s.
+  NOT verified, and must not be claimed: any successful inference, any CUDA pass, any runtime
+  compatibility -- the environment was never healthy (no venv, no weights, no GPU run) and the daemon
+  was killed by the observation script, so the live root now has no engine process.
+  NEXT: T-047e live runner install (archive lengths + `hi3dgen` size re-pin first) and a Blender manual
+  smoke test by hand -- the checklist lives in `.handoff/log/2026-11-21-wq4c.md` (gitignored, read it
+  before deleting anything under `%APPDATA%`).
+- **Earlier status:** 2026-11-21 00:10 -- session 2026-11-20-h4jx (T-047f CLOSED at 23:58: one
   geometry worker carries BOTH upstream implementations, selected by the catalog model identity
   the generate command carries; full suite `Ran 223 tests in 23.864s` `OK`, exit 0).
   Identity table `GEOMETRY_BY_MODEL` in `sculptr/engine/sculptr_hunyuan_backend.py`:

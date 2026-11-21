@@ -76,6 +76,48 @@
   pinned: the verified eager import graph, not that file. Neither repo has a
   `requirements_gpu.txt`.
 
+- 2026-11-21 Health checks that ask a FIXED module question per profile lie about two
+  things at once: they demand a dependency the profile never pinned (hi3d's `hub`), and
+  they never verify the pins the profile DID declare. Fixed by generating the probe from
+  `PROFILES[profile]["pypi_pins"]`/`optional_pypi_pins` (`_dependency_probe_code`), with
+  `_dependency_shortfall` naming both versions on a drift and the pin alone on an absence.
+  WHY: a check whose question comes from somewhere other than the declaration cannot fail
+  usefully -- no repair answers "install huggingface_hub" for a stack that pins none, and
+  "ready" would otherwise claim ten wheels landed without one of them being looked at.
+  PyYAML imports as `yaml`, opencv-python as `cv2`, so the pin name is the only safe key:
+  the probe asks `importlib.metadata` about the distribution NAME, never a guessed module.
+- 2026-11-21 `BACKEND_MODULES` used to map `repaint_texture` onto the geometry module and
+  `enhance_detail` onto a module that does not exist. Both were false advertisements: the
+  worker resolved the action, built an environment, and only then hit an import mystery or
+  a mesh writer. Now `BACKEND_MODULES` holds only `generate`, `BackendCapabilityUnsupported`
+  refuses before any environment work, and the geometry backend declares
+  `CAPABILITIES = frozenset({"generate"})`. WHY: an action that resolves to a module is
+  indistinguishable, in the log and in the card, from an action that was ever supported;
+  the refusal names the actions this build implements. NOTE: `engine/protocol.py` and the
+  UI (operators.py:724/725 "Repaint Texture"/"Enhance Detail", ui.py enhance panel) still
+  OFFER those buttons -- only the worker refuses. Stopping the UI from advertising them is
+  feature work and was left deliberately undone.
+- 2026-11-21 `RunnerInstaller.health()` used to hand the recheck only `{"python": ...}`,
+  while `_health` read `environments[profile]["directory"]` for the isolation check: a
+  KeyError inside the daemon at startup, not an honest failure. Both sides now carry the
+  directory with `.get(...) or ""` and the isolation report says
+  `the record names an interpreter but no environment directory`. WHY it mattered here:
+  the runner was never healthy so the path had never run live; a persisted healthy record
+  with a half-written environment would have crashed the engine instead of showing Repair.
+- 2026-11-21 Staged-byte reuse keyed on SIZE ALONE (`hub.download`, `stage_reuse`) can credit
+  an interrupted transfer's bytes to a later transfer whose manifest moved: same
+  `local_path`, same pinned size, different artifact. Fixed with `_digest_matches`
+  (the rule `_final_matches` already used) and `staged_identity_unproven` logged as a
+  warning before the payload is transferred again. WHY: with no digest pinned (a git
+  source archive publishes none) a complete staged copy of the announced length proves
+  NOTHING about which revision it is, and crediting it turns an un-fetched wheel into
+  `installed`. Nothing is deleted by the refusal -- existing download data stays.
+- 2026-11-21 A detached engine child HAS network even though this sandbox blocks DNS
+  (`os error 11003`) for in-sandbox probes: the 2026-11-21 engine restart downloaded 2.60 GB
+  of real bytes. Evidence for HEAD-ing the archive routes came from a python probe that
+  writes its report to a file (nothing captured through a shell pipe, per the sandbox's
+  EPERM boundary on piped stdio).
+
 ## Gotchas
 
 - 2026-11-20 The catalog pins weight files by EXTENSION PER GENERATION:

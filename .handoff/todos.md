@@ -8,30 +8,38 @@
 - [x] T-047c Reconcile the hunyuan backend against the verified upstream API -- CLOSED 17:57 (session
       2026-11-20-b6nq): committed `f9b0f6f` (3 files); full suite `Ran 200 tests in 23.676s` OK, exit 0;
       see the Done entry below for the fixture-vs-defect call, the verified upstream shapes and the pins.
-- [ ] T-047d NEXT OBJECTIVE (queued 17:57, extended 23:58) -- synchronize the installed Blender extension
-      (`%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\sculptr`) with the repo, restart
-      the engine daemon, verify the live journal migration actually rewrote the durable records WITHOUT
-      ever logging a removed value, and prepare -- not run -- real runner recovery + installation.
-      Carried from T-047f, all of it UNVERIFIED until a machine allows the downloads:
-      1. Two new `kind="source_archive"` artifacts (`hunyuan3d-2.1-source`, `hunyuan3d-2-source`, both
-         platforms) moved the runner transfer identity. Nothing on disk was deleted, and the interrupted
-         2.59 GB of 5.26 GB attempt keeps its bytes, but its durable job now belongs to the OLD identity:
-         expect an orphaned old runner transfer beside a new one in the live root, and provisioning
-         re-credits from zero because reuse is per state record (`runtime_setup.py:535` reads
-         `installed`/`verified` for that transfer id) plus an exact-size `.staged` file
-         (`hub.py:485` `stage_reuse`) -- a promoted-final wheel is not reused. Decide in T-047d whether
-         the old identity's records should be discarded or whether provisioning should also reuse a
-         final file that already matches (`hub._final_matches` exists on the model channel only).
-      2. The new archives publish no digest and no byte length (`sha256=None`, `size=None`,
-         `verified=False`): their length must come from `announce_size` on the release CDN, and if that
-         announcement fails, provisioning refuses with `artifact_without_length` and the hunyuan profile
-         stays unavailable -- record what actually happened, do not paper it with a guessed length.
-      3. Adapter code install into the environment's own `site-packages` (`_install_adapters`) is
-         unverified live: no health check yet proves `hy3dshape.pipelines` / `hy3dgen.shapegen` import
-         inside the built environment. That belongs with T-047g's probe work, and until it passes, no
-         real inference support may be claimed.
+- [x] T-047d Extension re-sync + daemon restart + live journal verification -- CLOSED 01:57 (session
+      2026-11-21-wq4c): the installed tree was mirrored from the repo (22 files, hash-pairwise equal, both
+      `__pycache__` trees cleared), the engine was restarted on the synced code (pid 17448, session
+      `1b200a8435df148e0ac9959324d4b7b9`), and the live log proves the migration: `authority_scrubbed
+      files=2 keys=6` (the two runner records, three deprecated keys each), no removed value anywhere in
+      the log, and the four records that no longer carry the keys were not rewritten at all. The
+      orphaned-transfer rule is settled by code, not by a decision note: `hub.download` now refuses to
+      credit a complete staged copy unless its pinned digest matches, so an interrupted transfer's bytes
+      cannot become a later transfer's credit (commit `97e1909`, `tests/test_hub_staged_identity.py`).
+      See the Done entry below for the live numbers and the two faults this proved.
 - [ ] T-047e Resume actual runner installation + CUDA inference validation (needs network; this
-      sandbox blocks DNS with `os error 11003`).
+      sandbox blocks DNS with `os error 11003` -- a detached engine child does have it, which is how the
+      2026-11-21 run below got real bytes). Proven live, none of it may be papered over:
+      1. `codeload.github.com/<repo>/tar.gz/<rev>` publishes NO `Content-Length` (HEAD on all three
+         archive routes returns 200 with `length: null`, `content_type: application/x-gzip`), so
+         `announce_size` yields None for the two new `kind="source_archive"` artifacts and provisioning
+         refuses with `artifact_without_length`; the hunyuan profile stays unavailable. Re-measure by
+         streaming the pinned route and pin the measured length with `verified=False`, or drop the
+         archive artifacts -- a git archive route can never carry a digest, so `size=None` +
+         `verified=False` is not a placeholder, it is an artifact that cannot be transferred.
+      2. `adapters/hi3dgen` is credited (`installed: true`, `offset: 20802027`, `verified: false`) against
+         the pinned `size=20802027`, which is SHORT of the real archive: the transfer stopped at the
+         pinned length, so `_extract_tar` raises `EOFError: Compressed file ended before the end-of-stream
+         marker was reached` and every resume re-extracts the same truncated bytes (`job_crashed` again).
+         Re-pin the measured length, and stop crediting an archive that no digest can verify.
+      3. Identity cost of the moved manifest: the runner store now holds 5.35 GB across 3 949 files -- the
+         old identity's 2.60 GB plus the new identity's re-fetched 2.60 GB. Nothing was deleted, and no
+         bytes were reused across identities; the two records `t-bbcf089e…` (10 files, `state=retrying`,
+         `phase=stalled`, `error_code=resume_stalled`, backoff 30/60/120 s) and `t-21256f87…` (12 files,
+         `state=active`) both read 2 596 950 983 of 5 263 473 541 bytes because the file SETS are the same
+         sizes, not because credit was shared. Expect a Discard of the orphan in the UI, or let the new
+         transfer own the work; either way state which record the bytes belong to.
 - [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
       BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
       command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);
@@ -79,7 +87,60 @@
 
 ## Done
 
-- [x] T-047f Dual geometry implementations selected by catalog identity, both provisioned into ONE
+- [x] T-047g Health/capability honesty -- closed 01:35 (session 2026-11-21-wq4c), committed `2b26838`
+      (5 files: `sculptr/runtime_manifest.py`, `sculptr/engine/runtime_setup.py`,
+      `sculptr/engine/inference_runner.py`, `sculptr/engine/sculptr_hunyuan_backend.py`,
+      + new `tests/test_health_probe_honesty.py`, 27 cases).
+      Dependency probe: `_DEPENDENCY_CODE` runs `importlib.metadata` in the health CHILD and is
+      generated per profile from THAT profile's own `pypi_pins`/`optional_pypi_pins`
+      (`_pinned_distributions` refuses a pin without `==`, `_dependency_probe_code`,
+      `_dependency_shortfall`), so nothing asks about a module the profile never promised
+      (PyYAML→`yaml`, opencv-python→`cv2` come from the pins, not a guessed import list), a drifted
+      pin names both versions, an absent pin names the pin, and an optional miss is a note only.
+      Adapter proof: for every `ADAPTERS[code]["import_package"]` the installer runs an
+      `importlib.import_module` probe in the same child (`adapter:<code>` check) -- the 2.1-at-4.48
+      floor question is answered at import time, not assumed; a profile whose adapter contract is
+      empty (hi3dgen) is skipped rather than given an invented contract. Unknown health-check names
+      now refuse (`health check <name> has no probe`) instead of reusing another probe, and hi3d's
+      `hub` over-claim is dropped from its `health_checks`.
+      Capability honesty: `BACKEND_MODULES = {"generate": "sculptr_hunyuan_backend"}` only;
+      `BackendCapabilityUnsupported` refuses an action with no implementing backend BEFORE any
+      environment work, and the geometry backend declares `CAPABILITIES = frozenset({"generate"})`
+      as the second guard, so `repaint_texture` cannot resolve to code that only reads images and
+      writes meshes. Failure states: `phase="capability"`, `error_code="backend_capability_refused"`,
+      exit code 2. `protocol.py`/UI still offer the Repaint/Enhance buttons (unchanged -- advertising
+      them is UI work, deferred), and only the worker refuses.
+      Stability: `RunnerInstaller.health()` passes the recorded environment directory to the recheck
+      and `_health` reads it with `.get("directory")`, so a persisted record that names an
+      interpreter without a directory fails honestly instead of raising a KeyError inside the daemon.
+      Suite: `Ran 250 tests in 24.9s` OK (223 baseline + 25 + 2 after the hub module landed; the
+      hub module's 4 cases are the entry below).
+- [x] T-047d Extension re-sync + daemon restart + live journal verification -- closed 01:57 (session
+      2026-11-21-wq4c), committed `97e1909` (2 files: `sculptr/engine/hub.py`, new
+      `tests/test_hub_staged_identity.py`, 4 cases).
+      Orphan rule, in code: `hub.download` credited a complete staged copy on a SIZE match alone,
+      which is safe only while one pinned set owns that path; a manifest move (new `source_archive`
+      artifacts) can name the same path with the same size and mean other bytes, so an interrupted
+      transfer's staged bytes became a later transfer's credit and an un-fetched wheel counted as
+      installed. Reuse now requires `self._digest_matches(staged, remote)` -- the same rule
+      `_final_matches` uses for a final file -- and logs `staged_identity_unproven` (warning, counts
+      only) when it cannot be proven, then transfers again; where no digest is pinned (a git source
+      archive) nothing is ever credited. No existing download data is deleted by the refusal.
+      Verification (all live, all read back): `sync_live_copy.py` mirrored the repo add-on tree onto
+      `%APPDATA%\...\Blender\5.2\extensions\user_default\sculptr` -- 22 files hash-pairwise equal,
+      `extra`/`missing` both empty, both `__pycache__` trees cleared. Engine restarted exactly as the
+      bridge spawns it (`python -I -s -u -c <bootstrap> <user_default> --session <new> --models
+      <models root> --nonce <session>`, pid 17448): `engine_start`, then
+      `authority_scrubbed files=2 keys=6` -- the two runner records only, the four that no longer
+      carry the keys were not rewritten; a grep of both logs finds ZERO lines that carry a removed
+      key as a field, so no removed value reached the log. The engine stayed alive across a failing
+      job (`job_crashed` is contained), and the sweep backoff works: `resume_stalled` x3 with
+      `backoff_seconds=30/60/120` instead of an attempt every 30 s forever.
+      What the run proved about the manifest (see the T-047e entry above for the same three points as
+      next steps): the archive route publishes no length, `hi3dgen`'s pinned size truncates its gzip
+      stream, and the runner store now holds 5.35 GB because the new identity re-fetched what the
+      orphan already had. Inference was never attempted and nothing here shows a successful run --
+      the environment was never healthy (no venv, no weights, no GPU pass).
       environment -- closed 23:58 (session 2026-11-20-h4jx), committed `e002f1f`
       (9 files: `sculptr/engine/sculptr_hunyuan_backend.py`, `sculptr/runtime_manifest.py`,
       `sculptr/engine/runtime_setup.py`, `sculptr/catalog.py`, `sculptr/operators.py`, `sculptr/ui.py`,
