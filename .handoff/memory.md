@@ -188,6 +188,13 @@
   `Path.home()`. WHY the isolation intent survives: PATH, PYTHONPATH, VIRTUAL_ENV and PYTHONHOME stay out,
   so a child still cannot resolve a torch build that is not the pinned one; a location name is not a
   package path.
+- 2026-11-21 POINTER, corrects the entry below it: the spconv refusal was the HEALTH PROBE lying, not a
+   wheel gap. `spconv_cu124-2.3.7` RECORD owns `spconv/core_cc.cp310-win_amd64.pyd`; `import spconv.pytorch
+   as spconv` answers SparseConvTensor/SubMConv3d/SparseConv3d/SparseInverseConv3d and 2.3.7 names the
+   feature buffer `features`. Nothing was re-pinned for spconv; scikit-image==0.25.2 and nvidia-ml-py==13.615.71
+   were pinned only after measuring compatibility, and a PyPI pin moves no identity (journal_entries carries
+   artifact fields only), so no re-fetch of 5+ GB was implied by that change either.
+
 - 2026-11-21 TWO manifest blockers stand between this machine and a healthy runner, each stated with its
   evidence and NOT taken silently: hunyuan -- the pinned code itself needs scikit-image
   (`from skimage import measure` at `…/hy3dshape/hy3dshape/models/autoencoders/surface_extractors.py:19` and
@@ -1048,3 +1055,62 @@
   for the hi3d stack, which never pinned it.
 - Whether the pinned 2.0 DiT files carry the `vae.`-prefixed keys the default loading needs (carried from T-047c's
   forerunner); a missing `vae` section fails upstream the same way it fails here, so no fallback was added.
+
+## 2026-11-21 (session 2026-11-21-7fqk, T-047e runtime-health remediation 21:55-22:57)
+
+### Decisions
+
+- 2026-11-21 The spconv health probe was corrected, not the pin (`ea817e7`). WHY: the evidence says the
+  wheel is whole -- `spconv_cu124-2.3.7.dist-info/RECORD` (108 entries) owns `spconv/core_cc.cp310-win_amd64.pyd`,
+  the compiled core. The earlier "no compiled core" reading came from a RECORD filter that tested
+  `l.endswith(('.pyd','.dll','.so'))`, which matches nothing because RECORD lines end with
+  `,<hash>,<mode>`. The probe asked `import spconv` (2.x exposes ConvAlgo/AlgoHint/core_cc/pytorch there)
+  and read `.feats`; 2.3.7 renamed the buffer to `features` and exports the API under `spconv.pytorch`.
+- 2026-11-21 The probe now runs REAL CUDA sparse convolutions: SubMConv3d forward (16,16), SparseConv3d
+  (16,16) paired with SparseInverseConv3d (16,8), and `out.dense()` ([1,16,6,6,6]). WHY the pairing: 2.3.7
+  raises `AssertionError: inverse conv can only be used with standard conv and pool ops.` at
+  spconv/pytorch/conv.py:350 when an inverse consumes a SubMConv3d output, so SubMConv3d stays forward-only.
+- 2026-11-21 `_probe_environment()` adds PATH for probe children only (`ea817e7`). WHY: `pymeshlab/__init__.py`
+  line 9 does `os.environ['PATH'] = this_path + os.pathsep + os.environ['PATH']`, so under the strict child
+  environment it raised `KeyError: 'PATH'` at import -- reached eagerly from `hy3dshape/__init__.py:16` ->
+  `postprocessors.py:20` (same in `hy3dgen/shapegen`) -- which killed both adapter import checks before any
+  of our code ran. PATH is the only variable that import needs; PYTHONHOME/PYTHONPATH/VIRTUAL_ENV stay out
+  because an inherited one would let a child resolve a torch build that is not the pinned one. Install steps
+  keep the stricter `_child_environment` (uv is invoked by absolute path and was proved without PATH).
+- 2026-11-21 scikit-image==0.25.2 pinned for hunyuan only, AFTER verification (`10c4e16`). Measured order:
+  uv installed it into the EXISTING hunyuan env (exit 0; transitives imageio 2.38.0, lazy_loader 0.6,
+  scipy 1.15.3, tifffile 2025.5.10; `scikit_image-0.25.2.dist-info`, `skimage`, scipy cp310 win_amd64 wheel
+  present) and only then did `hy3dshape.pipelines` and `hy3dgen.shapegen.__init__` import with resolved
+  files. hi3d gets no scikit-image pin: its archive is unpack-only and declares no import contract, so
+  nothing here proves it needs one, even though `hi3dgen/representations/mesh/cube2mesh.py:39` has
+  `from skimage import measure`.
+- 2026-11-21 nvidia-ml-py re-pinned to 13.615.71 (current), optional in both profiles. WHY: the index offers
+  no 12.560.0 at all -- uv says `No solution found when resolving dependencies … there is no version of
+  nvidia-ml-py==12.560.0`; 13.615.71 resolved and installed into the cp310 hi3d env (exit 0, pynvml.py
+  present). A missing monitor binding is reported as a note, never a readiness blocker.
+- 2026-11-21 Artifact reuse across a moved identity needs NO new work: `journal_entries` (runtime.py:271)
+  carries artifact fields only, so a PyPI pin change leaves `t-cd8d884f0db763d54b2187018255b390` unchanged;
+  and where an identity does move, `hub.download` already re-hashes a complete staged copy against the
+  pinned digest (`stage_reuse` at hub.py:495 only on a match, `staged_identity_unproven` otherwise) and
+  `_final_matches`/`file_reuse` (hub.py:1251, `file_digest` at 1262, `has_trustworthy_digest` at
+  transfers.py:852) re-hash a final file. With no digest pinned nothing is credited. No partial byte reused.
+
+### Gotchas
+
+- 2026-11-21 `SparseConvTensor` has no `is_subm` attribute and `SubMConv3d` output cannot feed
+  `SparseInverseConv3d`; the probe's inspection readouts that guessed those crashed and were dropped.
+- 2026-11-21 `runner/state.json` healthy verdicts came from `installer.health()` (the recheck path writes
+  STATE_FILE at runtime_setup.py:1747). A driver whose client lifetime is short never sees a provisioning
+  job reach `completed`; those jobs end `paused interrupted engine_interrupted`.
+- 2026-11-21 Transfer completion is not derivable from the job: the record keeps
+  `completed_bytes 2 942 941 239 / total_bytes 5 519 090 195` while all 12 files read `verified: true` --
+  reused files never advance the counter (see todos item 9).
+- 2026-11-21 The xformers probe still prints `ModuleNotFoundError: No module named 'triton'` on stderr
+  (Windows fallback path) yet answers attention on CUDA and exits 0; noise, not a refusal.
+
+### Next
+
+1. Close item 9 with the smallest sound change (advance `completed_bytes` on `stage_reuse`/`file_reuse`
+   in `engine/hub.py`, or derive completion from the verified file set), then expect a provisioning job to
+   reach `completed` without fetching bytes.
+2. Only then CUDA inference (not started; no weights loaded).

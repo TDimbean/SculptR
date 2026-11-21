@@ -18,7 +18,36 @@
 
 ## Status
 
-- **Last updated:** 2026-11-21 10:16 -- session 2026-11-21-7fqk (T-047e live provisioning: fixes `685314b`
+- **Last updated:** 2026-11-21 22:57 -- session 2026-11-21-7fqk (T-047e runtime-health remediation;
+  commits `ea817e7` probe/env honesty + `10c4e16` pin corrections; suite `Ran 274 tests in 24.9s` `OK`,
+  exit 0; graph `graphify update .` run after the code commits).
+  BOTH profiles now read healthy live: `runner/state.json` says `all_profiles_healthy=true` and each
+  profile's `failed` list is empty. The 10:16 entry below claimed hi3d spconv was blocked by the wheel;
+  that reading was WRONG and this increment proved it -- `spconv_cu124-2.3.7` RECORD (108 entries) owns
+  `spconv/core_cc.cp310-win_amd64.pyd`, the compiled core (the old filter looked for lines ending in
+  `.pyd`, but RECORD lines end `,<hash>,<mode>`). The probe was the lie: it asked `import spconv` and read
+  `.feats`, while 2.3.7's public API is `import spconv.pytorch as spconv` and the buffer is `features`.
+  REAL CUDA now measured in the built hi3d env: SubMConv3d forward `[16,16]`, SparseConv3d `[16,16]`,
+  SparseInverseConv3d `[16,8]`, `out.dense()` `[1,16,6,6,6]` (2.3.7 refuses an inverse paired with a
+  SubMConv3d output: `inverse conv can only be used with standard conv and pool ops.`). Probe children all
+  exit 0 in ~22 s total: dependency 0.2-0.3 s, adapters 5.7 / 6.5 s (`hy3dshape.pipelines`,
+  `hy3dgen.shapegen.__init__` resolved), spconv 5.9 s, xformers 3.3 s (`attention_shape [1,8,4,64]`).
+  The adapter imports first died inside `pymeshlab/__init__.py` line 9 (`os.environ['PATH']` rewrite ->
+  `KeyError: 'PATH'`), reached eagerly from `hy3dshape/__init__.py:16` -> `postprocessors.py:20`;
+  `_probe_environment()` carries PATH for probe children only (PYTHONHOME/PYTHONPATH/VIRTUAL_ENV still out,
+  install steps keep `_child_environment`). scikit-image==0.25.2 was pinned for hunyuan only AFTER uv
+  installed it into the existing env (exit 0, transitives imageio 2.38.0 / lazy_loader 0.6 / scipy 1.15.3
+  / tifffile 2025.5.10) and both adapters then imported; nvidia-ml-py re-pinned 12.560.0 -> 13.615.71
+  (the index offers no 12.560.0; uv said so) and stays optional. Neither pin moves any identity:
+  `journal_entries` carries artifact fields only, so the runner transfer id stays
+  `t-cd8d884f0db763d54b2187018255b390`, and digest-gated reuse of complete artifacts already exists
+  (`stage_reuse` / `file_reuse` re-hash against the pinned SHA-256; nothing is credited without a digest).
+  NEW BLOCKER (todos item 9, not patched): the transfer record credits `2 942 941 239` of `5 519 090 195`
+  while all 12 artifacts read `verified: true`, so it sits `retrying/stalled/resume_stalled` and today's
+  provisioning jobs never reach `completed` -- they end `paused interrupted engine_interrupted`. NO weights
+  loaded, NO inference run; the 274-test suite is hermetic and proves none of the live evidence.
+
+- **Earlier status (10:16; its spconv reading is corrected by the entry above):** 2026-11-21 10:16 -- session 2026-11-21-7fqk (T-047e live provisioning: fixes `685314b`
   `c59b8e5` `9d9adc5` `fe4857e` `50e3466` `4bc1070`; full suite `Ran 272 tests in 24.8s` `OK`, exit 0;
   graph `1614 nodes / 4438 edges`).
   The live run on the CURRENT identity `t-cd8d884f0db763d54b2187018255b390` (12 artifacts, 5 519 090 195 bytes)

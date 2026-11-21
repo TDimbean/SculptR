@@ -82,23 +82,50 @@
          digests with completion markers, uv 15 567 875 + CPython 3.10.21 39 567 674 reused from a proven stage,
          the pinned wheels installed, both environments built, the pinned geometry code copied into
          `Lib/site-packages`.
-      6. BLOCKED 10:16, two exact causes, one decision each (either moves the transfer identity and re-fetches
-         the ~5.26 GB, so neither was taken silently): (a) hunyuan -- `adapter:hunyuan3d-2.1` /
-         `adapter:hunyuan3d-2` refuse with `ModuleNotFoundError: No module named 'skimage'`; `from skimage
-         import measure` is in the PINNED code (`hy3dshape/hy3dshape/models/autoencoders/surface_extractors.py:19`,
-         `hy3dgen/shapegen/models/autoencoders/surface_extractors.py:19`) and scikit-image is pinned nowhere;
-         (b) hi3d -- `spconv` refuses with `AttributeError: module 'spconv' has no attribute 'SparseConvTensor'`:
-         the installed wheel `spconv_cu124 2.3.7` exposes only `ConvAlgo` and `spconv.core.TensorOp` (no compiled
-         `spconv._core`), while the pinned Hi3DGen code needs `SparseConvTensor`/`SubMConv3d`/
-         `SparseInverseConv3d`/`import spconv.pytorch`. Stale pin found in uv's own words: `nvidia-ml-py==12.560.0`
-         is not offered by the index (offers 12.570.86 / 12.575.51 / 13.580.x …, current 13.615.71), so
-         `optional_dependency_skipped` is honest but the pin is wrong.
+      6. CLOSED 22:36 (session 2026-11-21-7fqk); the 10:16 diagnosis was WRONG on the spconv half:
+         (a) hi3d spconv -- the wheel carries its core. `spconv_cu124-2.3.7` RECORD (108 entries) owns
+         `spconv/core_cc.cp310-win_amd64.pyd`; the 2.x public API is `spconv.pytorch` (`import spconv.pytorch
+         as spconv` answers SparseConvTensor, SubMConv3d, SparseConv3d, SparseInverseConv3d) and 2.3.7
+         renamed the feature buffer to `features`. The HEALTH PROBE was the lie, not the pin. It now runs
+         real CUDA: subm_shape [16,16], conv_shape [16,16], inverse_shape [16,8], dense_shape [1,16,6,6,6];
+         2.3.7 refuses pairing an inverse with a SubMConv3d output ("inverse conv can only be used with
+         standard conv and pool ops"), so the probe pairs SparseConv3d -> SparseInverseConv3d. Verdict
+         `spconv 2.3.7; torch 2.4.0+cu124`; no pin change, only runtime_setup.py (probe + child env).
+         (b) hunyuan skimage -- real need, pinned only after verifying: uv installed `scikit-image==0.25.2`
+         into the EXISTING hunyuan env (pulls imageio 2.38.0, lazy_loader 0.6, scipy 1.15.3, tifffile
+         2025.5.10) and both adapter imports then answered hy3dshape.pipelines and hy3dgen.shapegen.__init__
+         with resolved files. They first died inside `pymeshlab/__init__.py` line 9 (it rewrites
+         os.environ['PATH'] -> KeyError 'PATH') under the strict probe child env; `_probe_environment()` adds
+         PATH for probe children only (PYTHONHOME/PYTHONPATH/VIRTUAL_ENV stay out; install steps keep the
+         stricter `_child_environment`, uv is absolute and proved without PATH).
+         (c) `nvidia-ml-py==12.560.0` stays a wrong pin: the index offers no such version (uv: no solution
+         found), 13.615.71 (current) resolved and installed in the cp310 hi3d env, and it stays optional.
       7. REAL health evidence on this machine, from the engine's own child probes: python 3.10.21, torch
-         2.5.1+cu124 / 2.4.0+cu124, CUDA 12.4 on `NVIDIA GeForce RTX 3080 Laptop GPU` with a real kernel
-         (32 768 bytes allocated), environment isolation ok, pinned distributions present at their pinned
-         versions (10 hunyuan / 3 hi3d), xformers 0.0.27.post2 attention on CUDA. `all_profiles_healthy=false`.
-      8. NOT STARTED: CUDA inference -- both profiles unhealthy, so no weights are loaded and no generation is
-         claimed. The 272-test suite is hermetic (canned transports) and proves none of the above.
+         2.5.1+cu124 (hunyuan) / 2.4.0+cu124 (hi3d), CUDA 12.4 on `NVIDIA GeForce RTX 3080 Laptop GPU` with
+         a real kernel (32 768 bytes allocated), pinned distributions present at their pinned versions (11
+         hunyuan / 3 hi3d), xformers 0.0.27.post2 attention on CUDA (attention_shape [1,8,4,64]), both
+         adapters importable. Probe children exit 0; `runner/state.json` reads all_profiles_healthy=true
+         as of 22:1x (written by the health recheck path, runtime_setup.py:1747).
+      8. NOT STARTED: CUDA inference -- no weights loaded, no generation claimed, despite 7 being healthy.
+         The suite (274 tests) is hermetic with canned transports and proves none of the live evidence.
+      9. OPEN 22:57 (new blocker this increment), the runner transfer never reports complete:
+         `downloads/state/t-cd8d884f0db763d54b2187018255b390.json` holds all 12 artifacts `verified: true`
+         yet credits completed_bytes 2 942 941 239 of total_bytes 5 519 090 195, so the record sits
+         state=retrying phase=stalled error_code=resume_stalled with consecutive_failures 22 and a 900 s
+         backoff. Provisioning jobs therefore sit in `verifying` for the whole client lifetime and end
+         `paused interrupted` (today: 2fe6b7de, 2e6fe9de, 16ce9377, 5c524259, 83be4e36, 96466f3c), never
+         `completed`. Same root as the reported stage_reuse/file_reuse credit gap: a reused file is credited
+         to the FILE but never advances the transfer counter, so the sweep then refuses to close. Minimum
+         change, deliberately NOT taken: advance completed_bytes by the file size on stage_reuse and file_reuse
+         in engine/hub.py (the digest already proved those bytes), or derive completion from the verified
+         file set; one site either way, and credit must stay refused when no digest is pinned.
+     10. Reuse answer for item 3, read from the code: a PyPI pin change does NOT move the runner identity
+         at all -- journal_entries (runtime.py:271) carries artifact fields only, so t-cd8d884f0db763d54b2187018255b390
+         is unchanged by scikit-image / nvidia-ml-py. Reuse across an identity that DOES move already exists
+         and is exact SHA-256: hub.py:495 re-hashes a complete staged copy (stage_reuse only on a match,
+         staged_identity_unproven otherwise) and _final_matches/file_reuse (hub.py:1251, file_digest at 1262)
+         re-hash a final file; with no digest pinned nothing is credited and the file is transferred again.
+         No partial or unverified byte is ever reused, so nothing new is needed.
 - [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
       BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
       command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);
