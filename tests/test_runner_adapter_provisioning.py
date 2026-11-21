@@ -110,6 +110,33 @@ class InstallRules(unittest.TestCase):
                 ],
             )
 
+    def test_a_tree_wrapped_in_its_repository_directory_is_installed_from_there(self) -> None:
+        # Measured on the real pinned routes: a codeload tarball wraps the whole
+        # repository in one directory named `<repo>-<revision>/`, which the member
+        # contract does not name and cannot, since the name carries the revision.
+        # Refusing at the contract level was the real fault; the install has to
+        # read the members where they sit, at either level.
+        with tempfile.TemporaryDirectory() as models_root:
+            platform = "nt-x86_64"
+            installer = _installer(models_root)
+            env_dir = _runner_root(models_root) / "envs" / HUNYUAN_STACK
+            (env_dir / "site-packages").mkdir(parents=True, exist_ok=True)
+            entries = _manifest(platform)
+            for entry in entries:
+                if entry.get("kind") != "source_archive":
+                    continue
+                adapter = runtime_manifest.ADAPTERS[entry["artifact_id"].removesuffix("-source")]
+                wrap = f"{entry['artifact_id'].rsplit('-', 1)[0]}-{entry['revision'][:12]}"
+                _build_tree(_unpacked(models_root, entry["local_path"]) / wrap, adapter["members"])
+            installer._install_adapters(
+                lambda *three: None, {"record": {"manifest": entries}}, ("hunyuan",), env_dir
+            )
+            site = env_dir / "site-packages"
+            self.assertTrue((site / "hy3dshape" / "pipelines.py").is_file())
+            self.assertTrue((site / "hy3dgen" / "shapegen" / "pipelines.py").is_file())
+            for code in runtime_manifest.PROFILES["hunyuan"]["adapters"]:
+                self.assertTrue((site / f".sculptr-adapter-{code}").is_file())
+
     def test_second_pass_never_rewrites_the_environment(self) -> None:
         with tempfile.TemporaryDirectory() as models_root:
             platform = "nt-x86_64"
@@ -227,7 +254,16 @@ class ManifestShape(unittest.TestCase):
                 self.assertEqual(entry["revision"], runtime_manifest.ADAPTERS[code]["revision"])
                 self.assertTrue(set(entry["depends_on"]) <= interpreters)
                 self.assertEqual(entry["license"], runtime_manifest.ADAPTERS[code]["license_rule"])
-                self.assertIsNone(entry["sha256"])
+                # A git archive route publishes no digest and no byte length, so
+                # both are ours: measured by streaming the pinned route on 2026-11-21
+                # and pinned so the transfer can be measured at all (the older
+                # refusal was `artifact_without_length`) and so a resume cannot
+                # re-extract bytes that no longer match what the route serves.
+                # `verified` stays False because upstream published neither value.
+                self.assertIsInstance(entry["sha256"], str)
+                self.assertEqual(len(entry["sha256"]), 64)
+                self.assertGreater(entry["size"], 0)
+                self.assertFalse(entry["verified"])
 
     def test_the_shared_builder_carries_them_once(self) -> None:
         for platform in runtime_manifest.PLATFORMS:
