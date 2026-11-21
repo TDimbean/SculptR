@@ -18,17 +18,35 @@
       credit a complete staged copy unless its pinned digest matches, so an interrupted transfer's bytes
       cannot become a later transfer's credit (commit `97e1909`, `tests/test_hub_staged_identity.py`).
       See the Done entry below for the live numbers and the two faults this proved.
-- [ ] T-047e Resume actual runner installation + CUDA inference validation (needs network; this
+- [x] T-047e1 Provisioning integrity -- the two confirmed provisioning failures of T-047e -- CLOSED 07:25
+      (session 2026-11-21-7fqk): commits `84c8649` (manifest pins), `23420a5` (engine/runtime_setup.py
+      container integrity, credit honesty, repository-root member base), `00b8a59` (tests). Measured by
+      streaming the three pinned codeload routes on 2026-11-21 (Hi3DGen twice, identical bytes/digest/etag
+      both times): 41 828 375 / 154 420 177 / 80 170 129 bytes with sha256 5a5b8e87…e5b4111 / c26df801…8b5732b6
+      / 52b7c964…9a697b2c; all six archive entries (three per platform) carry the measured length AND the
+      measured digest, `verified=False` kept because upstream published neither value. `artifact_without_length`
+      is gone for these artifacts. A container that cannot be read to its end, or whose payload disagrees with
+      the pinned length, is refused BEFORE any tree is written, its credit is dropped
+      (`installed=False verified=False staged=False`), the durable record goes `retrying` /
+      `phase=artifact_corrupt` / `error_code=artifact_corrupt` with the reason, the payload bytes stay on disk,
+      and provisioning refuses `artifact_corrupt` before building any environment. `verified` is credited only
+      where a digest was pinned and checked. The repository-wrapper directory every real tarball carries
+      (`<repo>-<revision>/`) is resolved by `_member_base`, so the pinned adapter code installs from real
+      archives. VERIFIED with real bytes into a scratch root: all three fetched at the pinned lengths with
+      matching digests, 599 and 227 files extracted, 63 files installed into a scratch site-packages, and the
+      OLD short pin replayed on the real Hi3DGen bytes refused with no tree written. Full suite `Ran 267 tests
+      in 24.8s` `OK`. Live store untouched by this session (read-only read-back), see the T-047e note below.
+- [ ] T-047e Live runner installation + CUDA inference validation (needs network; this
       sandbox blocks DNS with `os error 11003` -- a detached engine child does have it, which is how the
       2026-11-21 run below got real bytes). Proven live, none of it may be papered over:
-      1. `codeload.github.com/<repo>/tar.gz/<rev>` publishes NO `Content-Length` (HEAD on all three
+      1. CLOSED 07:25 by T-047e1 (pins + refusal rule): `codeload.github.com/<repo>/tar.gz/<rev>` publishes NO `Content-Length` (HEAD on all three
          archive routes returns 200 with `length: null`, `content_type: application/x-gzip`), so
          `announce_size` yields None for the two new `kind="source_archive"` artifacts and provisioning
          refuses with `artifact_without_length`; the hunyuan profile stays unavailable. Re-measure by
          streaming the pinned route and pin the measured length with `verified=False`, or drop the
          archive artifacts -- a git archive route can never carry a digest, so `size=None` +
          `verified=False` is not a placeholder, it is an artifact that cannot be transferred.
-      2. `adapters/hi3dgen` is credited (`installed: true`, `offset: 20802027`, `verified: false`) against
+      2. CLOSED 07:25 by T-047e1 (re-pinned to 41 828 375 + container check + credit drop): `adapters/hi3dgen` is credited (`installed: true`, `offset: 20802027`, `verified: false`) against
          the pinned `size=20802027`, which is SHORT of the real archive: the transfer stopped at the
          pinned length, so `_extract_tar` raises `EOFError: Compressed file ended before the end-of-stream
          marker was reached` and every resume re-extracts the same truncated bytes (`job_crashed` again).
@@ -40,6 +58,18 @@
          `state=active`) both read 2 596 950 983 of 5 263 473 541 bytes because the file SETS are the same
          sizes, not because credit was shared. Expect a Discard of the orphan in the UI, or let the new
          transfer own the work; either way state which record the bytes belong to.
+      4. 2026-11-21 07:20 VERIFIED (read-only read-back of the live store): the corrected manifest moved
+         the runner identity a SECOND time -- `transfer_id = t-cd8d884f0db763d54b2187018255b390`, no record
+         yet. Both old runner records keep their bytes and still credit `adapters/hi3dgen`
+         installed=True verified=True at 20 802 027 bytes, which is NOT the new pin's 41 828 375
+         (`matches_new_pin=False`); the two Hunyuan archive payloads are absent live; `adapters/hi3dgen.unpacked`
+         exists but is EMPTY with no completion marker; `envs` and `runner/state.json` are absent, so the
+         runner never claimed ready and no adapter marker exists anywhere live. The stale credit is
+         unreachable from provisioning (it derives the id from the CURRENT manifest) and nothing was deleted.
+      5. REMAINING: (a) run provisioning live on the new identity -- re-fetches all 12 artifacts, ~5.26 GB
+         (186 GB free on this drive), the two old records keep their payloads; (b) the health checks need
+         uv, the pinned CPython and the pinned wheels to land; (c) CUDA inference only after a health pass.
+         Do not start (b) or (c) before (a) finishes; report which record owns which payload either way.
 - [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
       BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
       command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);

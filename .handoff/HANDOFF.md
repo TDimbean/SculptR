@@ -18,7 +18,45 @@
 
 ## Status
 
-- **Last updated:** 2026-11-21 01:57 -- session 2026-11-21-wq4c (T-047g CLOSED 01:35 `2b26838`, T-047d
+- **Last updated:** 2026-11-21 07:25 -- session 2026-11-21-7fqk (T-047e1 provisioning integrity CLOSED 07:25
+  `84c8649` + `23420a5` + `00b8a59`; full suite `Ran 267 tests in 24.8s` `OK`, exit 0; graphify `1604 nodes /
+  4383 edges / 66 communities`).
+  T-047e1 (the two confirmed provisioning failures of T-047e, both measured against the real routes, not
+  guessed): the three pinned codeload archive routes publish neither a byte length nor a digest -- HEAD
+  returns `Content-Length: null`, `Transfer-Encoding: chunked`, and the etag is not the body digest -- so
+  the manifest now carries, on all six archive entries (three per platform), the length and the digest
+  measured by streaming those routes on 2026-11-21 (Hi3DGen fetched twice, identical bytes, digest and
+  etag both times: 41 828 375 / 154 420 177 / 80 170 129 bytes), with `verified=False` kept because those
+  values are our observation and not an upstream publication -- a mismatch means the route changed and the
+  pin needs re-measuring, not that one download damaged a file. `artifact_without_length` no longer fires
+  for them. Container integrity: `_assert_archive_readable` compares the payload with the pinned length AND
+  reads the compressed stream to its end before a single byte is written, so the first half of a truncated
+  gzip can no longer expand, leave a partial tree that reads as an installed adapter, and crash the daemon
+  on `EOFError`; `_unpack_or_retry` then drops the credit (`installed=False verified=False staged=False`),
+  marks the durable record `retrying` / `phase=artifact_corrupt` / `error_code=artifact_corrupt` with the
+  reason, logs `artifact_corrupt`, and keeps the payload bytes for recovery; provisioning refuses
+  `artifact_corrupt` before any environment is built. Credit honesty: `mark_file` credits `verified=bool(remote.sha256)`,
+  so an artifact is complete-without-verification at most. Adapter trees: a codeload tarball wraps the
+  repository in one directory named `<repo>-<revision>/` (measured on all three routes), a level the pinned
+  member contract does not name and cannot, so `_member_base` resolves the members at whichever level holds
+  them all -- the real archives used to refuse with `adapter_tree_incomplete`. VERIFIED with real artifacts in
+  a scratch root, live store untouched: all three fetched at their pinned lengths with the sha256 of the
+  payload on disk equal to the pinned digest, 599 and 227 files extracted with completion markers, 63 files
+  installed into a scratch `site-packages` (`hy3dshape/pipelines.py`, `hy3dgen/shapegen/pipelines.py`, no
+  nesting), and the OLD 20 802 027-byte pin replayed on the real Hi3DGen bytes refused as
+  `archive_corrupt: … the container cannot be read to its end …; no tree was written`. SIMULATED: 12 new
+  hermetic cases drive real `provision()` with a canned transport. Live read-back (read-only): the corrected
+  manifest moved the runner identity again -- `t-cd8d884f0db763d54b2187018255b390` has no record yet; both
+  old runner records keep their bytes and still credit `adapters/hi3dgen` installed/verified at 20 802 027
+  bytes against the new 41 828 375 pin (`matches_new_pin=False`), the two Hunyuan archive payloads are absent,
+  `adapters/hi3dgen.unpacked` is empty with no completion marker, and `envs` plus `runner/state.json` are
+  absent -- nothing is installed, verified or healthy live, and the stale credit is unreachable because
+  provisioning derives its id from the current manifest. STILL OPEN: the live provisioning run on the new
+  identity (a third ~5.26 GB copy, 186 GB free), then uv + the pinned CPython + the pinned wheels landing,
+  then the health checks, then CUDA inference -- no import, no model load and no inference has ever run here.
+  `protocol.py` and the UI still offer Repaint Texture / Enhance Detail; only the worker refuses (UI work,
+  out of scope).
+  **Earlier status:** 2026-11-21 01:57 -- session 2026-11-21-wq4c (T-047g CLOSED 01:35 `2b26838`, T-047d
   CLOSED 01:57 `97e1909`; full suite `Ran 250 tests in 24.9s` `OK`, exit 0; graphify `1569 nodes / 4276
   edges / 66 communities`).
   T-047g (health honesty + capability honesty): the dependency probe is generated PER PROFILE from THAT

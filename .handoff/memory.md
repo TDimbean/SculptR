@@ -118,7 +118,74 @@
   writes its report to a file (nothing captured through a shell pipe, per the sandbox's
   EPERM boundary on piped stdio).
 
+- 2026-11-21 A git archive route's OWN publication is empty, so its identity is OUR measurement:
+  the three pinned codeload routes publish no `Content-Length` and no digest, so `runtime_manifest.py`
+  now pins the length and sha256 measured by streaming them on 2026-11-21 (Hi3DGen twice, agreeing:
+  41 828 375 / 154 420 177 / 80 170 129 bytes) while `verified` stays `False` and the notes say the
+  values are our observation. WHY it is the right trade: a digest is the strongest identity available
+  and without a length the transfer cannot be resumed, measured or shown as a percentage at all -- the
+  old behaviour was a refusal (`artifact_without_length`) that left the hunyuan profile unavailable;
+  a measured pin turns that into an enforced check whose mismatch means the ROUTE changed (re-measure
+  the pin, deliberately) rather than a silent acceptance of an unknown blob. The etag is NOT a content
+  digest (measured: etag != body sha256 on all three routes), so it is never used as identity.
+- 2026-11-21 Extraction is destructive and one-sided, so a container must be READ before it is
+  extracted: `_assert_archive_readable` (pinned length vs payload size + reading the compressed stream
+  to its end) runs in `_unpack` before any byte is written, and `_extract_zip` adds `testzip()`. A
+  truncated gzip expands its whole first half and only fails at the last member, which had left a
+  partial tree that reads as an installed adapter plus an `EOFError` that reached the daemon as an
+  unexpected crash (`job_crashed`, `error_code="engine_error"`). WHY the credit is dropped, not kept:
+  an artifact credited `installed` is never fetched again, so keeping the credit would let every resume
+  re-extract the same truncated payload forever; the payload FILE is kept because refusing must not
+  destroy bytes the user can still recover. The durable record carries `phase`/`error_code`
+  = `artifact_corrupt` and the reason, so a re-run says what was found.
+- 2026-11-21 `verified` means "checked against a pinned digest", never "the transfer finished":
+  `mark_file(..., verified=bool(remote.sha256))`. WHY: the journal word is read back as evidence of
+  integrity by the health path and by a human, and an archive route that publishes no digest can only
+  be complete, not verified.
+- 2026-11-21 A codeload tarball wraps the whole repository in ONE directory named `<repo>-<revision>/`
+  (measured: `Hi3DGen-2b12d057...`, `Hunyuan3D-2.1-82920d64...`, `Hunyuan3D-2-f8db6309...`), a level the
+  pinned `ADAPTERS` member contract does not and cannot name, since the name carries the revision.
+  `_member_base` resolves the members at whichever level holds them all (unpacked root first, then that
+  one directory), so both the hermetic trees and the real ones install. WHY measured before fixed: the
+  real archives would otherwise have refused every adapter install with `adapter_tree_incomplete`,
+  which the earlier hermetic tests could not see -- they build trees without the wrapper.
+- 2026-11-21 Fixing the manifest moves the runner transfer identity AGAIN (`artifact_identity` feeds
+  the digest): the live store now has `t-bbcf089e...` (retrying/stalled), `t-21256f87...` (active) and
+  `t-cd8d884f0db763d54b2187018255b390` (no record yet) -- three identities for the same artifact SETS,
+  each owning its own ~2.60 GB. WHY no reuse was added: reusing a payload across a moved manifest is
+  exactly what `hub.download` now refuses without a digest, and the live archive payload that IS at that
+  path is truncated (20 802 027 bytes against a 41 828 375 pin), so the honest move is to pay the extra
+  transfer and keep every record's bytes; a rule that promoted an already-final payload whose digest
+  matches is defensible but is new work, recorded as an open question.
+- 2026-11-21 NOTHING live is installed, verified or healthy: read back 07:20 -- `envs` absent,
+  `runner/state.json` absent, `adapters/hi3dgen.unpacked` empty with no completion marker, both Hunyuan
+  archive payloads absent, and both stale runner records credit `adapters/hi3dgen` installed/verified at
+  20 802 027 bytes, which no longer matches any pin. The stale credit is unreachable because provisioning
+  derives its transfer id from the CURRENT manifest. WHY this is recorded as a fact and not as progress:
+  the live provisioning run with the corrected manifest was NOT performed this session, so no import,
+  model load, health pass or inference claim may be made about this machine.
+
 ## Gotchas
+
+- 2026-11-21 `journal_entries(platform, profiles)` emits a REDUCED entry shape
+  (`artifact_id, kind, license, local_path, profiles, revision, sha256, size, url`): `verified`, `note`,
+  `verified_on`, `target`, `depends_on`, `source` and `optional` never reach the installer. So the notes
+  added to the archive pins in `runtime_manifest.py` are documentation for the reader of the manifest, not
+  something provisioning can log or enforce; reading `entry["verified"]` off a journal entry raises
+  `KeyError`. Use `entry.get(...)` for any key the builder may have dropped.
+- 2026-11-21 A live `state` journal can credit an artifact `installed: true, verified: true` whose bytes
+  on disk do NOT match the current pin (`adapters/hi3dgen`: credited at 20 802 027 against a 41 828 375
+  pin, under both `t-bbcf089e...` and `t-21256f87...`). Do not read that as "installed": compare
+  `bytes_on_disk` with the pin. The record stays reachable through `states.load(id)` for any id, but
+  provisioning only uses the id it derives from the CURRENT manifest, so a stale record is inert -- and
+  deleting it is a decision, not a side effect.
+- 2026-11-21 `tarfile` exception NAMES differ across interpreters: 3.13 has no `BadFormatTarFileError`
+  (its family is `TarError`, `HeaderError`, `InvalidHeaderError`, `TruncatedHeaderError`, ...), and a
+  truncated gzip raises a bare `EOFError` from `gzip.read`. Catch `(OSError, EOFError, tarfile.TarError)`
+  -- `BadGzipFile` is an `OSError`, and the interpreter that RUNS the daemon is not the pinned 3.10 child.
+- 2026-11-21 The real archive trees of 2026-11-21 root at `<repo>-<revision>/`, one directory above the
+  level the `ADAPTERS` member contract states -- that is why `_member_base` exists; a hermetic test that
+  builds members at the unpacked root covers only the other shape.
 
 - 2026-11-20 The catalog pins weight files by EXTENSION PER GENERATION:
   `hunyuan3d-dit-v2-1/model.fp16.ckpt` (sha256 `6b519fc7...`) and
