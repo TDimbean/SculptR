@@ -626,6 +626,19 @@ PROFILES: dict[str, dict[str, Any]] = {
             # imageio 2.38.0, lazy_loader 0.6, scipy 1.15.3, tifffile 2025.5.10)
             # and both geometry packages imported in the built environment.
             "scikit-image==0.25.2",
+            # Measured 2026-11-22 on the first live 2.1 shape run: the worker
+            # reached the checkpoint and refused with ModuleNotFoundError: No
+            # module named 'timm'. hy3dshape/models/denoisers/moe_layers.py:19
+            # does `from timm.models.vision_transformer import PatchEmbed,
+            # Attention, Mlp`, and that module is only reached when the DiT
+            # denoiser is CONSTRUCTED -- the 11-21 import-graph pass imported
+            # the package tree and never built a denoiser, which is why a pin
+            # set that imported cleanly still could not run. Upstream's
+            # hy3dshape/requirements.txt at 82920d6 names no timm line at all,
+            # so no upstream version exists to copy: PyPI's 1.0.31 is pinned,
+            # the newest release there and the one uv resolves for cp310
+            # (requires_python >=3.10 matches this environment's cpython-3.10).
+            "timm==1.0.31",
         ),
         "optional_pypi_pins": (
             # Measured 2026-11-21: the index offers no nvidia-ml-py 12.560.0 at all
