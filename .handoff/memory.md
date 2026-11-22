@@ -1218,4 +1218,4 @@
 3. Reported, deliberately unpatched: bridge `resume_transfer` -> `Unknown model: runner` (catalog.py:226);
    orphan `t-21256f87...` resume_stalled; `_record_pause`'s record choice; zero-count progress reports;
    and now provisioning re-fetching instead of crediting for a changed pin identity.
-4. Hermetic suite (286) proves NONE of the live evidence above; live passes are stated with sessions and job ids.
+4. Hermetic suite (289) proves NONE of the live evidence above; live passes are stated with sessions and job ids.
