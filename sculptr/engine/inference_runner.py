@@ -217,7 +217,7 @@ def main() -> int:
     # that environment -- the argument never extends the import path.
     parser.add_argument("--environment", required=True, type=Path)
     arguments = parser.parse_args()
-    return run(arguments.request, arguments.state, arguments.env)
+    return run(arguments.request, arguments.state, arguments.environment)
 
 
 if __name__ == "__main__":
