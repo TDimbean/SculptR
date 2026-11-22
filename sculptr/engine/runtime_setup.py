@@ -821,11 +821,15 @@ class RunnerInstaller:
             state_of_file = holder["record"].get("files", {}).get(local_path, {})
             if state_of_file.get("installed") or state_of_file.get("verified"):
                 # Idempotent start: a completed package is credited, not fetched
-                # again, and its bytes were already counted from the journal.
+                # again. A path that proved bytes without transferring them left
+                # its offset at zero, so the count is rewritten here from the pin
+                # `_promote` consults: a file that is not the bytes that pin says
+                # never reaches the credit below.
                 payload = self._promote(
                     local_path, size=entry.get("size"), sha256=entry.get("sha256")
                 )
                 installed[entry["artifact_id"]] = str(payload)
+                self._credit(holder, local_path, int(entry.get("size") or 0), entry.get("sha256"))
                 # The unpack is guarded by its own completion marker, so a pass
                 # that died mid-extraction gets its tools back instead of being
                 # told the artifact is already in place while nothing was ever
@@ -916,6 +920,11 @@ class RunnerInstaller:
                 sha256=remote.sha256,
             )
             installed[entry["artifact_id"]] = str(payload)
+            # The transport proved these bytes, or proved the copy already in
+            # place beside them; either way the file is now whole at its pinned
+            # length, so the journal is told so once and the aggregate can reach
+            # `total_bytes` without a byte being fetched twice.
+            self._credit(holder, local_path, int(remote.size or 0), remote.sha256)
             self._unpack_or_retry(entry, payload, local_path, holder, damaged)
         if unannounced:
             raise RuntimeSetupError(
@@ -935,6 +944,11 @@ class RunnerInstaller:
                 "manifest must be re-pinned against it.",
                 artifact=", ".join(damaged),
             )
+        # Bytes all accounted for close the transfer. A record that stays `retrying`
+        # or `stalled` after every artifact verified is read by the next sweep as
+        # bytes still to come, and the stall guard re-arms its backoff for a
+        # transfer that has nothing left to fetch.
+        self._close_transfer(holder, entries)
         environments = self._build_environments(report, holder, profiles)
         health = self._health(report, holder, profiles, environments)
         self._persist(profiles, environments, health)
@@ -946,6 +960,41 @@ class RunnerInstaller:
             "credited_bytes": int(holder["record"].get("completed_bytes") or 0),
             "total_bytes": int(holder["record"].get("total_bytes") or 0),
         }
+
+    def _close_transfer(self, holder: MutableMapping[str, Any], entries) -> None:
+        """Close the runner transfer once every pinned file is proved complete.
+
+        Completion is read from the journal, never guessed from what the disk
+        happens to hold: a file counts when its committed offset reached its
+        pinned length AND its bytes were claimed against a pinned digest. Any
+        file short of either leaves the record open, so the next pass keeps
+        fetching and the stall guard stays honest about bytes that really are
+        missing. Closing writes `installed`, the transfer's own terminal state,
+        which is what retires it from the resume sweep; the per-profile verdicts
+        live in the health report and decide Ready there, because complete bytes
+        and a working environment are two separate claims.
+        """
+        files = holder["record"].get("files") or {}
+        if not entries:
+            return
+        for entry in entries:
+            size = int(entry.get("size") or 0)
+            values = files.get(entry["local_path"]) or {}
+            if size <= 0 or not entry.get("sha256"):
+                return
+            if not values.get("verified") or int(values.get("offset") or 0) < size:
+                return
+        holder["record"] = self.states.finish(
+            holder["record"],
+            INSTALLED,
+            phase="installed",
+            message="Runner artifacts verified against their pins",
+        )
+        self._log_event(
+            "transfer_closed",
+            completed_bytes=int(holder["record"].get("completed_bytes") or 0),
+            total_bytes=int(holder["record"].get("total_bytes") or 0),
+        )
 
     def _log_event(self, kind: str, **fields: Any) -> None:
         if self.log is not None:
@@ -976,6 +1025,33 @@ class RunnerInstaller:
             )
 
         return checkpoint
+
+    def _credit(self, holder: MutableMapping[str, Any], local_path: str, size: int,
+                sha256: str | None) -> None:
+        """Count a file this pass proved against a pinned digest, at most once.
+
+        The transfer record measures a file by the offset it committed, and the
+        reuse paths -- a staged copy that already matches the pin, a final file
+        already installed, a pass that found the artifact in place from an
+        earlier identity -- prove bytes without transferring any, so they left
+        that offset at zero. The aggregate then reported less than `total_bytes`
+        while every artifact verified, and the stall guard read the shortfall as
+        bytes still to come: a finished transfer kept retrying. The pinned length
+        is the only value written, and only when it raises a lagging offset:
+        credit is the sum of per-file offsets, never a running tally, so
+        re-proving a file that already sits at its length changes nothing --
+        across retries, resumes, and a restarted engine reading the same record.
+        An entry with no pinned digest earns no credit here: a matching length
+        says a payload is whole, not that its bytes belong to this revision, and
+        such an entry stays counted by the bytes its own transfer committed.
+        """
+        record = holder["record"]
+        entry = (record.get("files") or {}).get(local_path) or {}
+        if sha256 is None or int(size) <= 0:
+            return
+        if int(entry.get("offset") or 0) >= int(size):
+            return
+        holder["record"] = self.states.mark_file(record, local_path, offset=int(size))
 
     _STATUS_FOR_STATE = {
         ACTIVE: "downloading",

@@ -52,7 +52,9 @@ class CreditedOnlyWithIdentity(unittest.TestCase):
         # under test happens before the fetch, so the suite needs no network.
         return DownloadHooks(
             progress=lambda count: None,
-            checkpoint=lambda: None,
+            # The real shape: the journal's checkpoint writer takes the path, the
+            # offset it commits, and the etag that tied those bytes to a revision.
+            checkpoint=lambda *_args: None,
             paused=lambda: False,
             state=lambda **kwargs: None,
             cancelled=lambda: True,

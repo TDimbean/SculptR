@@ -494,6 +494,11 @@ class HubClient:
             # credited and the file is transferred again.
             if self._digest_matches(staged, remote):
                 self.log_event("stage_reuse", path=remote.local_path, offset=remote.size)
+                # The reused copy is credited where the proof happens: the journal
+                # counts a file by the offset it committed, and a path that proves
+                # bytes without moving any leaves that offset at zero, so a
+                # transfer whose every file verifies reported less than it pinned.
+                _credit_proven_file(hooks, remote)
                 return
             self.log_event(
                 "staged_identity_unproven",
@@ -1111,6 +1116,30 @@ def check_model(
     return True, ""
 
 
+def _credit_proven_file(hooks: DownloadHooks | None, remote: RemoteFile) -> None:
+    """Hand the journal a file whose bytes this run proved against a pinned digest.
+
+    A transfer record measures a file by the offset it committed, and the reuse
+    paths -- a staged copy already at the right digest, a final file already in
+    place, a manifest whose every file is installed -- prove bytes without ever
+    transferring them. Left alone, those files keep an offset of zero and the
+    aggregate stops short of `total_bytes` while every file verifies, which is
+    what made a finished transfer look stalled for ever. The pinned length
+    travels through the same checkpoint writer that owns offsets, so the credit
+    is the file's full size and nothing else: credit is the sum of per-file
+    offsets, never a running tally, so a pass that re-proves a file already at
+    its length adds nothing, across retries, resumes and a restarted engine.
+    A file with no pinned digest gets no credit here: a matching length says a
+    payload is whole, it does not say the bytes belong to this revision, and the
+    transport transfers that file again instead of claiming it.
+    """
+    if hooks is None:
+        return
+    if not (remote.sha256 or remote.git_sha1):
+        return
+    hooks.checkpoint(remote.local_path, remote.size, None)
+
+
 def download_model(
     directory: Path,
     model: ModelSpec,
@@ -1140,6 +1169,12 @@ def download_model(
         raise LicenseAuthorizationError(message)
     present, missing = check_model(directory, manifest, progress, cancelled)
     if present:
+        # `check_model` hashed every one of these against its pin, so the record
+        # is credited to the byte: a transfer that never ran still owes its full
+        # length, and a record left short keeps the stall guard waiting for bytes
+        # that are already installed.
+        for remote in manifest:
+            _credit_proven_file(hooks, remote)
         _write_marker(marker_path, manifest, identifier)
         progress("installed", total, total, "All files installed")
         return True, ""
@@ -1160,9 +1195,11 @@ def download_model(
         if _final_matches(final, remote):
             client.log_event("file_reuse", path=remote.local_path, offset=remote.size)
             verified.add(remote.local_path)
+            _credit_proven_file(hooks, remote)
             continue
         if staged.is_file() and not staged.is_symlink() and file_digest(staged, remote):
             verified.add(remote.local_path)
+            _credit_proven_file(hooks, remote)
         else:
             try:
                 client.download(
