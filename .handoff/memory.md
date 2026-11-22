@@ -1159,3 +1159,63 @@
 1. CUDA inference remains NOT STARTED: no weights loaded, no generation claimed.
 2. The four findings of todos item 11 stay reported, not patched (orphan record, `_record_pause` record
    choice, zero-count progress reports, bridge `resume_transfer` Unknown model: runner).
+
+## 2026-11-22 (session 2026-11-22-w7p4, T-047h first real 2.1 CUDA inference 15:00-15:56)
+
+### Decisions
+
+- 2026-11-22 The worker launcher takes the argument it DECLARES (`--environment`), not the one it reads
+  (`arguments.env`). WHY: the engine passes `--environment` (daemon.py:1691) and the parser declares it
+  (inference_runner.py:218); the mismatch crashed every worker with AttributeError before a state file
+  existed, so the engine could only record `backend_failed` with nothing to show.
+- 2026-11-22 Checkpoint discovery ignores candidates under a `*.partial` staging tree and prefers a
+  candidate whose members are all present; a half-installed pin still refuses naming every absent member.
+  WHY: the models root legitimately holds `<model_id>.partial` trees whose members carry FINAL names and
+  truncated bytes, and `dict(_scan_names(...))` kept the LAST hit -- a staging tree outranked the installed
+  pair and demanded members that never existed there. Name-only completeness is the same gate hub.check_model
+  applies before digesting; nothing about a pin's identity got weaker.
+- 2026-11-22 `_forward_runtime_state` stops passing a percent the writer cannot carry. WHY: `JobStateWriter.update`
+  has no percent parameter and `make_state` derives percent from byte counts, so the call raised TypeError and
+  the engine recorded `engine_error` OVER the worker's real state -- the failure that was supposed to be reported
+  got hidden. There is no test coverage of `JobStateWriter` anywhere, which is why this was live-only.
+- 2026-11-22 `timm==1.0.31` is pinned for the hunyuan profile. WHY: the first live 2.1 shape run died
+  `ModuleNotFoundError: No module named 'timm'` at `hy3dshape/models/denoisers/moe_layers.py:19`
+  (`from timm.models.vision_transformer import PatchEmbed, Attention, Mlp`), reached only when the DiT
+  denoiser is CONSTRUCTED -- the 2026-11-21 pin pass walked the import graph and never built one, so a
+  clean-importing pin set still could not run. Upstream's hy3dshape/requirements.txt at 82920d6 names no
+  timm line at all, so there is no upstream version to copy: PyPI's newest (1.0.31, requires_python >=3.10)
+  is pinned for cp310. No other pin touched.
+- 2026-11-22 Timings and CUDA peaks come from the SAME launcher entry point run in-process
+  (`inference_runner.run` inside the provisioned env), labelled instrumented. WHY: an inference implementation
+  of my own would not be the shipped path; the launcher's own `run()` is the shipped path, and only observation
+  (peak stats, phase timeline) was added around it.
+
+### Gotchas
+
+- 2026-11-22 `_scan_names` walks the models root with no exclusion for transfer staging trees; today's
+  leftovers (`hunyuan.partial/`, `hunyuan_mv.partial/`, `hi3d.partial/`, `texture.partial/`) are legitimate
+  store contents, so discovery must tolerate them rather than treat them as evidence.
+- 2026-11-22 A pin change moves the RUNNER transfer identity: `journal_entries` entries feed `transfer_id`,
+  so provisioning opened a new record (`t-4cd38612...`, 7 entries, 2 810 739 262 B) that transferred that
+  profile's artifacts from zero while the previous identity (`t-cd8d884f...`, 12/12 credited, 5 519 090 195 B)
+  stayed installed and untouched on disk. The venv itself was reused, not rebuilt
+  ("Reusing the Hunyuan3D geometry worker environment"). Reported, not patched: the new record could have
+  credited the bytes already installed and proved.
+- 2026-11-22 This card is not free: a foreign CUDA context (Strata, PID 11684) holds 14 204 of 16 384 MiB.
+  The engine run still completed (driver peak 16 030 MiB) because the two contexts coexisted; the instrumented
+  pass paid the contention -- 596.3 s wall against the engine run's 146.2 s. Nothing was killed; freeing the
+  card is a human decision.
+- 2026-11-22 Two GLBs of 5 106 072 bytes sit in the run's output directory (the engine's `<job_id>.glb` and
+  the instrumented run's `t047h-metrics.glb`); identical size at the same seed is a determinism signal, not
+  a claim that the bytes match.
+
+### Next
+
+1. Blender integration: drive the same generate action from the add-on's generate panel payload
+   (operators.py:677) instead of a driver, then import the GLB in Blender and check axis/unit handoff.
+2. Still NOT started: Hi3D `enhance_detail`, texture stages (`hunyuan3d-paintpbr-v2-1`, `trellis-normal-v0-1`,
+   `yoso-normal-v1-8-1` on disk but unused).
+3. Reported, deliberately unpatched: bridge `resume_transfer` -> `Unknown model: runner` (catalog.py:226);
+   orphan `t-21256f87...` resume_stalled; `_record_pause`'s record choice; zero-count progress reports;
+   and now provisioning re-fetching instead of crediting for a changed pin identity.
+4. Hermetic suite (286) proves NONE of the live evidence above; live passes are stated with sessions and job ids.

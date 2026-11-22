@@ -18,7 +18,29 @@
 
 ## Status
 
-- **Last updated:** 2026-11-22 10:40 -- session 2026-11-22-k3vq (T-047e transfer-completion bookkeeping;
+- **Last updated:** 2026-11-22 15:55 -- session 2026-11-22-w7p4 (T-047h first real Hunyuan 2.1 CUDA
+  inference; commits `b937114` launcher arg, `367e243` staging discovery + 2 tests, `4faf38f` state
+  forwarding, `2911c1d` timm pin; suite `Ran 286 tests in 24.3s OK` exit 0; `graphify update .` run
+  afterwards). MILESTONE 1 DONE, MEASURED LIVE: one shape-only generation through the engine's own path
+  (seed 1234, steps 24, octree 256, cuda) completed in 146.2 s and wrote
+  `models/.sculptr/outputs/t047h8888.../b7ad5a0b11cd4e8dbb0e66c4e1781885.glb`, 5 106 072 bytes, which the
+  pinned trimesh reads as 141 814 vertices / 283 624 faces, watertight, winding consistent, volume 0.4576,
+  euler 2. Weights verified, not downloaded: hub.check_model installed=True over 8 022 078 964 B (the two
+  pinned digests re-hashed in 8.1 s; 5 members carry no pin), and the CURRENT identity `t-e2c6328e...` was
+  reconciled to installed 8022078964/8022078964 with zero bytes fetched. CUDA accounting: peak allocated
+  7 809 MiB / reserved 8 112 MiB (instrumented run of the same launcher entry point), driver peak 16 030
+  MiB of 16 384 during the engine run; after completion the card is back to 14 204 MiB held only by Strata
+  (PID 11684) and no python process survives. Three unambiguous defects fixed on the way (launcher `arguments.env`,
+  staging-shadow checkpoint discovery, `percent=` kwarg that hid worker failures as engine_error) and one
+  missing dependency pinned from evidence: `timm==1.0.31` -- upstream's hy3dshape requirements name no
+  timm at all, and `moe_layers.py:19` needs it only when the DiT denoiser is CONSTRUCTED. Adding that pin
+  moved the runner transfer identity, so provisioning re-transferred that profile's artifacts
+  (2 810 739 262 B) instead of crediting the installed ones: reported, not patched; the old record and its
+  bytes stay intact and the venv itself was reused. NOT started: Hi3D enhance_detail, texture generation,
+  Blender panel-driven generation (the successful generate came from a driver, not from the add-on panel).
+  **Earlier status (2026-11-22 10:40; superseded on the inference line by the entry above):** session
+
+**Earlier status (2026-11-22 10:40; superseded on the inference line by the entry above):** session 2026-11-22-k3vq (T-047e transfer-completion bookkeeping;
   commits `816cd94` credit where proved + `dbe837c` job close; suite `Ran 284 tests in 25.0s` `OK`, exit 0;
   `graphify update .` run after the code commits). The completed-byte shortfall was bookkeeping only: credit
   is the sum of per-file offsets and every reuse path (stage_reuse, file_reuse, wholly-installed manifest,

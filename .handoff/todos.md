@@ -107,7 +107,32 @@
          adapters importable. Probe children exit 0; `runner/state.json` per profile reads healthy=true with
          failed=[] (the driver's summary over those profiles is true; the file has no all-profiles key) and
          weights_downloaded=false, written by the health recheck path (runtime_setup.py:1747).
-      8. NOT STARTED: CUDA inference -- no weights loaded, no generation claimed, despite 7 being healthy.
+      8. CLOSED 15:44 (session 2026-11-22-w7p4): FIRST REAL Hunyuan 2.1 CUDA inference, shape only.
+         Engine's own path end to end (bridge submit -> daemon._inference -> inference_runner launcher
+         -> sculptr_hunyuan_backend.run_action -> hy3dshape pipeline at rev 82920d64), knobs seed 1234 /
+         steps 24 / octree 256 / guidance 5.0 / num_chunks 8000 / device cuda / texture False, input a
+         synthetic 384x384 RGBA silhouette this session drew (bbox (88,64,297,357), 24 665 opaque px).
+         REAL measures: weights verified by hub.check_model installed=True over 8 022 078 964 B in 8.1 s
+         (the 2 pinned digests re-hashed; the other 5 members have no pin, length only); download_model
+         reconciled the CURRENT identity t-e2c6328e... to installed 8022078964/8022078964, zero bytes
+         fetched (t-284ef2be... is a superseded identity for the same model_id -- never hand-edited);
+         runtime_repair reused the existing environment and installed the new pin (new runner record
+         t-4cd38612... installed 7/7 at 2 810 739 262; t-cd8d884f... stays installed 12/12, bytes kept);
+         runtime_health "Runner health checks passed"; generate job b7ad5a0b... job_start ->
+         inference_start -> inference_completed 146.2 s, no warning for it, GLB 5 106 072 B at
+         models/.sculptr/outputs/t047h8888.../b7ad5a0b11cd4e8dbb0e66c4e1781885.glb; trimesh (pinned, in
+         the runner env) reads 1 geometry, 141 814 vertices, 283 624 faces, watertight True, winding
+         consistent True, volume 0.4576, euler 2, extent 1.56x1.99x1.57 -> nonempty closed genus-0 mesh.
+         CUDA: instrumented pass through the SAME launcher entry point gives peak allocated 7 809 MiB /
+         peak reserved 8 112 MiB, wall 596.3 s; driver peak during the engine run 16 030 MiB of 16 384.
+         The card is shared with a foreign CUDA context (Strata PID 11684, 14 204 MiB) -- the contention
+         is why the instrumented wall is 4x the engine run's; nothing was killed. Release proven: memory.used
+         back to 14 204 MiB, compute apps = Strata only, no python process left, engine_exit bridge_stop
+         interrupted=[]. Worker warnings kept verbatim: `using moe` x6,
+         `PointCrossAttentionEncoder INFO: pc_sharpedge_size is zero`, FutureWarning on
+         torch.backends.cuda.sdp_kernel(). Three defects fixed to get here (launcher arguments.env;
+         staging-shadow checkpoint discovery; the percent= kwarg that made every worker failure read
+         engine_error) plus timm==1.0.31 pinned from a measured ModuleNotFoundError.
          The suite (274 tests) is hermetic with canned transports and proves none of the live evidence.
        9. CLOSED 10:34 (session 2026-11-22-k3vq), the runner transfer now reports complete. The defect
           was bookkeeping only: credit is the SUM OF PER-FILE OFFSETS (transfers.py:606/665/685/692), and
