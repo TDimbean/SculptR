@@ -1116,3 +1116,46 @@
    in `engine/hub.py`, or derive completion from the verified file set), then expect a provisioning job to
    reach `completed` without fetching bytes.
 2. Only then CUDA inference (not started; no weights loaded).
+
+## 2026-11-22 (session 2026-11-22-k3vq, T-047e transfer-completion bookkeeping 10:07-10:38)
+
+### Decisions
+
+- 2026-11-22 Credit is the sum of per-file offsets, so a completed file must carry its pinned OFFSET;
+  the fix writes that offset at the site that proved the bytes, never at a counting site, and never a
+  tally. WHY: offsets are the only quantity `completed_bytes` is built from (transfers.py:606/665/685/692),
+  an offset for a path can be written twice without double counting, and a reuse path that moves no byte
+  has nothing else to report. Digest gate kept exactly as it was: `_credit_proven_file` returns when the
+  pin carries neither sha256 nor git_sha1, and `RunnerInstaller._credit` returns when `sha256` is None,
+  so a copy of an announced length still earns no credit and is transferred again.
+- 2026-11-22 Completion is read from the JOURNAL, not from the disk and not from a byte comparison alone:
+  `_close_transfer` requires, per entry, `verified` AND `offset >= size` AND a pinned sha256, otherwise it
+  leaves the record exactly as it was. WHY: `verified` is the only claim a digest made, size alone proves
+  completeness, and a record closed on a length match would retire bytes whose identity was never proven.
+- 2026-11-22 The transfer's terminal state is `installed` (transfers.py INSTALLED); the per-profile
+  health verdicts stay in the health report and in `runner/state.json`. WHY: complete bytes and a working
+  environment are two separate claims; conflating them advertises support the probes refused.
+- 2026-11-22 `daemon._runtime` now closes a healthy provisioning job as `completed` with the journal's
+  counts. WHY: with no closing write the job kept the phase of the last progress report, so a stopped
+  engine read a finished transaction as an interrupted one, and the runner card had nothing to read back.
+
+### Gotchas
+
+- 2026-11-22 `mark_file` is the writer that may RAISE an offset (it applies whatever the caller claims);
+  `checkpoint` is the only writer allowed to LOWER one, so credit goes through `mark_file` guarded by
+  `existing offset >= size`. Reaching for `checkpoint` would have silently refused the whole reconciliation.
+- 2026-11-22 The runner channel never reaches hub.py's `file_reuse` branch: its analogue is
+  `provision`'s idempotent start (runtime_setup.py:822) plus `_promote`, so the credit needs a site on
+  each channel. Two sites, one rule.
+- 2026-11-22 The interrupted runner jobs of 2026-11-21 are engine lifecycle, not bookkeeping: all six read
+  `paused/interrupted/engine_interrupted` with `Engine stopped (bridge_stop)`; a short-lived driver client
+  ends the transaction, and the new job-closing write is what lets a healthy run reach `completed` before
+  the client stops.
+- 2026-11-22 Suite: 284 tests OK (was 274). The new cases are hermetic canned transports and prove NONE
+  of the live evidence; the live passes are stated separately, with sessions and job ids.
+
+### Next
+
+1. CUDA inference remains NOT STARTED: no weights loaded, no generation claimed.
+2. The four findings of todos item 11 stay reported, not patched (orphan record, `_record_pause` record
+   choice, zero-count progress reports, bridge `resume_transfer` Unknown model: runner).

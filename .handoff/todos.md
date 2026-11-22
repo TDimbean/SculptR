@@ -109,17 +109,35 @@
          weights_downloaded=false, written by the health recheck path (runtime_setup.py:1747).
       8. NOT STARTED: CUDA inference -- no weights loaded, no generation claimed, despite 7 being healthy.
          The suite (274 tests) is hermetic with canned transports and proves none of the live evidence.
-      9. OPEN 22:57 (new blocker this increment), the runner transfer never reports complete:
-         `downloads/state/t-cd8d884f0db763d54b2187018255b390.json` holds all 12 artifacts `verified: true`
-         yet credits completed_bytes 2 942 941 239 of total_bytes 5 519 090 195, so the record sits
-         state=retrying phase=stalled error_code=resume_stalled with consecutive_failures 22 and a 900 s
-         backoff. Provisioning jobs therefore sit in `verifying` for the whole client lifetime and end
-         `paused interrupted` (today: 2fe6b7de, 2e6fe9de, 16ce9377, 5c524259, 83be4e36, 96466f3c), never
-         `completed`. Same root as the reported stage_reuse/file_reuse credit gap: a reused file is credited
-         to the FILE but never advances the transfer counter, so the sweep then refuses to close. Minimum
-         change, deliberately NOT taken: advance completed_bytes by the file size on stage_reuse and file_reuse
-         in engine/hub.py (the digest already proved those bytes), or derive completion from the verified
-         file set; one site either way, and credit must stay refused when no digest is pinned.
+       9. CLOSED 10:34 (session 2026-11-22-k3vq), the runner transfer now reports complete. The defect
+          was bookkeeping only: credit is the SUM OF PER-FILE OFFSETS (transfers.py:606/665/685/692), and
+          every reuse path proved bytes without moving any, so it left that file's offset at zero. Fixed
+          where each proof happens, digest-gated, idempotent by construction (an offset, never a tally):
+          `_credit_proven_file` (hub.py, called from the `stage_reuse` return, the `file_reuse` branch and
+          the staged-digest branch of `download_model`, and from the wholly-installed `check_model` path)
+          plus `RunnerInstaller._credit` at both promotion sites (runtime_setup.py:822 idempotent start and
+          after the transport/`_promote` pair), each writing only the pinned length and only when it RAISES
+          a lagging offset. `ReconciledClaim` proves the reconciliation the live record needed: the five
+          files installed but counted zero are credited after `_promote` re-checks them against the pin, with
+          nothing re-fetched, and a final file whose bytes disagree with the pin is refused
+          (`artifact_not_staged`) and never counted. Provisioning then closes the record from the journal
+          (`_close_transfer`, runtime_setup.py) once every entry is verified AND at its pinned length, so the
+          transfer reaches `installed` and the sweep skips it. `daemon._runtime` closes the job as `completed`
+          with the journal's counts. Measured live on this machine, twice: pass one (session f93cae55, job
+          3ecd34ac) closed the record at state=installed error_code=None completed_bytes=5519090195=total
+          with all 12 offsets at their pinned sizes and no artifact re-fetched, job `completed phase=installed
+          bytes=5519090195/5519090195` after 105 s; pass two (session a5af6130, job 20398f5d, 75 s) shows
+          `transfer_closed` again, ZERO `resume_stalled` lines for this record, `environment_reused` twice,
+          one `adapter_unpack_only`, and `engine_exit reason=bridge_stop interrupted=[]`. Commits 816cd94
+          (accounting + close, + tests) and dbe837c (job close). Suite `Ran 284 tests in 25.0s OK` (+10 new
+          cases in tests/test_transfer_completion_accounting.py; tests/test_hub_staged_identity.py's zero-arg
+          checkpoint placeholder had to take the writer's real three arguments). The six interrupted jobs
+          named here (2fe6b7de, 2e6fe9de, 16ce9377, 5c524259/5c5242595fe74677b4bbebcae3259b5f,
+          83be4e36/83be4e36b43a4397971728ea35c76c35, 96466f3c/96466f3c208f4536820c830f4a7c2151) are NOT
+          this defect: every one reads status=paused phase=interrupted error_code=engine_interrupted with
+          the message `Engine stopped (bridge_stop); saved bytes are resumable`, i.e. the driver's client
+          lifetime ended mid-transaction -- engine lifecycle, and now a healthy transaction closes on its
+          own instead of waiting for that (see item 11 for what this increment does NOT touch).
      10. Reuse answer for item 3, read from the code: a PyPI pin change does NOT move the runner identity
          at all -- journal_entries (runtime.py:271) carries artifact fields only, so t-cd8d884f0db763d54b2187018255b390
          is unchanged by scikit-image / nvidia-ml-py. Reuse across an identity that DOES move already exists
@@ -127,6 +145,19 @@
          staged_identity_unproven otherwise) and _final_matches/file_reuse (hub.py:1251, file_digest at 1262)
          re-hash a final file; with no digest pinned nothing is credited and the file is transferred again.
          No partial or unverified byte is ever reused, so nothing new is needed.
+      11. REPORTED, deliberately NOT touched this increment (each measured, none fixed):
+          a. The orphan runner record `t-21256f87f92b594a0c89e54fe33a40c5` still sits short of its total and
+             keeps logging `resume_stalled` (stalls=26, backoff 900 s) at every engine start; it belongs to a
+             superseded manifest identity, so no provisioning pass will ever close it. The UI's Discard is the
+             repair; nothing here deletes it.
+          b. `daemon._record_pause` still writes the pause onto the wrong record for runner jobs, and the
+             interrupted/paused job records carry `completed_bytes 0 / total_bytes 0`: the runner's transfer
+             record lives inside `RunnerInstaller.provision`, which `_run_job` cannot see. Reporting gap, not
+             credit loss -- the durable transfer record keeps its offsets.
+          c. The reuse and health phases report `job_progress ... completed_bytes=0 total_bytes=0`
+             (measured in both live passes above); the counts travel only in the closing write.
+          d. bridge `resume_transfer` still submits `download_model model_id="runner"` and dies with
+             `ValueError: Unknown model: runner` (catalog.py:226).
 - [x] T-047f Adapter identity, found while reconciling T-047c -- CLOSED 23:58 (session 2026-11-20-h4jx):
       BOTH geometry implementations now live in one worker, selected by the catalog identity the generate
       command carries (`hunyuan` -> 2.1 `hy3dshape.pipelines`, `hunyuan_mv` -> 2.0 `hy3dgen.shapegen`);

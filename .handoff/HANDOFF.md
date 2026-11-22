@@ -18,7 +18,24 @@
 
 ## Status
 
-- **Last updated:** 2026-11-21 22:57 -- session 2026-11-21-7fqk (T-047e runtime-health remediation;
+- **Last updated:** 2026-11-22 10:40 -- session 2026-11-22-k3vq (T-047e transfer-completion bookkeeping;
+  commits `816cd94` credit where proved + `dbe837c` job close; suite `Ran 284 tests in 25.0s` `OK`, exit 0;
+  `graphify update .` run after the code commits). The completed-byte shortfall was bookkeeping only: credit
+  is the sum of per-file offsets and every reuse path (stage_reuse, file_reuse, wholly-installed manifest,
+  provisioning's idempotent start) proved bytes without moving any, so it left its file at offset zero. Both
+  channels now write the pinned length at the proof itself, digest-gated and idempotent, and provisioning
+  closes the record from the journal once every entry is verified AND at its pinned length.
+  MEASURED LIVE, twice, on the real store and the real environments: pass one (session f93cae55, job 3ecd34ac)
+  left `downloads/state/t-cd8d884f0db763d54b2187018255b390.json` at state=installed phase=installed
+  error_code=None completed_bytes=5519090195 = total_bytes with all 12 offsets at their pinned sizes and
+  nothing re-fetched, job `completed phase=installed bytes=5519090195/5519090195` in 105 s; pass two
+  (session a5af6130, job 20398f5d) re-closed the same record in 75 s with ZERO `resume_stalled` lines for it,
+  `environment_reused` twice, one `adapter_unpack_only`, and `engine_exit reason=bridge_stop interrupted=[]`.
+  Both profiles still read healthy with `failed: []` and `weights_downloaded: false`. NOT STARTED and NOT
+  claimed: CUDA inference, model weights. Still open, deliberately unpatched: the orphan record
+  `t-21256f87...`, `_record_pause`'s record choice, zero-count progress reports, bridge `resume_transfer`.
+  **Earlier status (2026-11-21 22:57; its spconv reading is corrected by the entry above):** session
+  2026-11-21-7fqk (T-047e runtime-health remediation;
   commits `ea817e7` probe/env honesty + `10c4e16` pin corrections; suite `Ran 274 tests in 24.9s` `OK`,
   exit 0; graph `graphify update .` run after the code commits).
   BOTH profiles now read healthy live: `runner/state.json` carries, per profile, `healthy: true` with an
@@ -43,7 +60,9 @@
   `journal_entries` carries artifact fields only, so the runner transfer id stays
   `t-cd8d884f0db763d54b2187018255b390`, and digest-gated reuse of complete artifacts already exists
   (`stage_reuse` / `file_reuse` re-hash against the pinned SHA-256; nothing is credited without a digest).
-  NEW BLOCKER (todos item 9, not patched): the transfer record credits `2 942 941 239` of `5 519 090 195`
+  NEW BLOCKER (todos item 9, not patched then; CLOSED 10:34 on 2026-11-22 by the entry above -- the
+  shortfall was bookkeeping, the reuse paths left proven files at offset zero, and the interrupted jobs
+  below are engine lifecycle, not this defect): the transfer record credits `2 942 941 239` of `5 519 090 195`
   while all 12 artifacts read `verified: true`, so it sits `retrying/stalled/resume_stalled` and today's
   provisioning jobs never reach `completed` -- they end `paused interrupted engine_interrupted`. NO weights
   loaded, NO inference run; the 274-test suite is hermetic and proves none of the live evidence.
