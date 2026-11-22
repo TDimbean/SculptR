@@ -196,6 +196,28 @@ def _require_checkpoint_files(directory: Path, name: str, weights: str) -> None:
     )
 
 
+def _members_present(directory: Path, weights: str) -> bool:
+    """True when a candidate directory carries both members the pin names."""
+    return all(
+        (directory / required).is_file()
+        for required in (REQUIRED_CHECKPOINT_FILE, weights)
+    )
+
+
+def _staging_shadows(root: Path, candidate: Path) -> bool:
+    """Transfer staging areas are ``<models root>/<model_id>.partial``.
+
+    Their members carry final names and truncated bytes mid-flight, so a
+    checkpoint read from one would run the pipeline on unproved weights.
+    Candidates below a staging directory are not considered at all.
+    """
+    try:
+        steps = candidate.relative_to(root).parts[:-1]
+    except ValueError:
+        steps = candidate.parts[:-1]
+    return any(step.endswith(".partial") for step in steps)
+
+
 def _find_checkpoints(model_directory: Path, record: Mapping[str, str]) -> tuple[Path, Path]:
     """Locate the pin pair this catalog identity was downloaded as.
 
@@ -207,7 +229,11 @@ def _find_checkpoints(model_directory: Path, record: Mapping[str, str]) -> tuple
     """
     root = Path(model_directory).resolve()
     expected = (str(record["dit"]), str(record["vae"]))
-    found = dict(_scan_names(root, set(expected)))
+    found: dict[str, list[Path]] = {}
+    for name, path in _scan_names(root, set(expected)):
+        if _staging_shadows(root, path):
+            continue
+        found.setdefault(name, []).append(path)
     absent = [name for name in expected if name not in found]
     if absent:
         seen = ", ".join(sorted(found)) or "nothing"
@@ -219,11 +245,17 @@ def _find_checkpoints(model_directory: Path, record: Mapping[str, str]) -> tuple
             "a substitute -- "
             f"download {record['dit']} with {record['vae']} first)"
         )
-    dit_dir = found[expected[0]]
-    vae_dir = found[expected[1]]
-    _require_checkpoint_files(dit_dir, expected[0], str(record["weights"]))
-    _require_checkpoint_files(vae_dir, expected[1], str(record["weights"]))
-    return dit_dir, vae_dir
+    weights = str(record["weights"])
+    directories: dict[str, Path] = {}
+    for name in expected:
+        candidates = found[name]
+        complete = [candidate for candidate in candidates if _members_present(candidate, weights)]
+        if not complete:
+            # A half-installed pin stays refused whichever copy the store left
+            # around, and the message still names every absent member.
+            _require_checkpoint_files(candidates[0], name, weights)
+        directories[name] = complete[0] if complete else candidates[0]
+    return directories[expected[0]], directories[expected[1]]
 
 
 def _scan_names(root: Path, names: set[str]) -> list[tuple[str, Path]]:

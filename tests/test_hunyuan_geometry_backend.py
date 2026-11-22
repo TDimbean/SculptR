@@ -259,6 +259,37 @@ class ResolveCase(unittest.TestCase):
             )
         self.assertIn("seen: nothing", error.exception.args[0])
 
+    def test_staging_copy_never_selected(self) -> None:
+        # A transfer in flight leaves <model_id>.partial holding final member
+        # names with truncated bytes. That shadow must not outrank the pair the
+        # store already installed, or the pipeline trains on unproved weights.
+        backend = _load_backend()
+        spec = GEOMETRY_CONTRACT["hunyuan"]
+        root = self._make_root([spec["dit"], spec["vae"]], weights=spec["weights"])
+        for name in (spec["dit"], spec["vae"]):
+            checkpoint = root / "hunyuan.partial" / name
+            checkpoint.mkdir(parents=True)
+            (checkpoint / "config.yaml").write_text("a: 1", encoding="utf-8")
+            (checkpoint / spec["weights"]).write_bytes(b"truncated")
+        dit_dir, vae_dir = backend._find_checkpoints(
+            root, backend.GEOMETRY_BY_MODEL["hunyuan"]
+        )
+        self.assertTrue(dit_dir.samefile(root / spec["dit"]))
+        self.assertTrue(vae_dir.samefile(root / spec["vae"]))
+
+    def test_only_a_staging_copy_is_refused_as_absent(self) -> None:
+        backend = _load_backend()
+        spec = GEOMETRY_CONTRACT["hunyuan"]
+        root = Path(tempfile.mkdtemp())
+        for name in (spec["dit"], spec["vae"]):
+            checkpoint = root / "hunyuan.partial" / name
+            checkpoint.mkdir(parents=True)
+            (checkpoint / "config.yaml").write_text("a: 1", encoding="utf-8")
+            (checkpoint / spec["weights"]).write_bytes(b"truncated")
+        with self.assertRaises(backend.GeometryBackendUnavailable) as error:
+            backend._find_checkpoints(root, backend.GEOMETRY_BY_MODEL["hunyuan"])
+        self.assertIn(f"{spec['dit']} missing", error.exception.args[0])
+
     def test_unknown_identity_refused(self) -> None:
         backend = _load_backend()
         for model_id in ("hunyuan_texture", ""):
