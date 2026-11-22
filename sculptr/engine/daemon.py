@@ -1124,6 +1124,19 @@ class EngineDaemon:
                     f"Artifacts installed, health checks failed: {', '.join(unhealthy)}",
                     error_code="runtime_unhealthy",
                 )
+            else:
+                # The job closes with the numbers the transfer journal committed,
+                # not with the phase the last progress report happened to be in:
+                # provisioning that verified every artifact and health-checked
+                # every profile owes a completed job, so a stopped engine cannot
+                # mistake a finished transaction for an interrupted one.
+                writer.update(
+                    "completed",
+                    "installed",
+                    f"Runner ready: {', '.join(profiles) or 'no profile'}",
+                    completed_bytes=int((result or {}).get("credited_bytes") or 0),
+                    total_bytes=int((result or {}).get("total_bytes") or 0),
+                )
         finally:
             self._release_runtime_lock(lock)
 
