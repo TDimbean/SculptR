@@ -20,7 +20,7 @@
 
 - **Last updated:** 2026-11-22 15:55 -- session 2026-11-22-w7p4 (T-047h first real Hunyuan 2.1 CUDA
   inference; commits `b937114` launcher arg, `367e243` staging discovery + 2 tests, `4faf38f` state
-  forwarding, `2911c1d` timm pin; suite `Ran 286 tests in 24.3s OK` exit 0; `graphify update .` run
+  forwarding, `2911c1d` timm pin; suite `Ran 289 tests in 25.1s OK` exit 0; `graphify update .` run
   afterwards). MILESTONE 1 DONE, MEASURED LIVE: one shape-only generation through the engine's own path
   (seed 1234, steps 24, octree 256, cuda) completed in 146.2 s and wrote
   `models/.sculptr/outputs/t047h8888.../b7ad5a0b11cd4e8dbb0e66c4e1781885.glb`, 5 106 072 bytes, which the
