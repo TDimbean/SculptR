@@ -1756,20 +1756,17 @@ class EngineDaemon:
         status = state.get("status")
         if status not in {"running", "completed", "failed"}:
             return
-        percent = state.get("percent", 0)
-        if not isinstance(percent, int) or isinstance(percent, bool):
-            percent = 0
         message = state.get("message") if isinstance(state.get("message"), str) else status.title()
         phase = state.get("phase") if isinstance(state.get("phase"), str) else "backend"
         # No byte accounting here: an inference pass has no transfer total, and
         # inventing "x of 100 bytes" would make the UI's byte display lie. The
-        # backend's own percent stays in `percent`, which the client reads as
-        # progress only when a phase really has one.
+        # record's percent is derived from byte counts, so a pass that moves no
+        # bytes keeps its progress in the phase and message the worker writes;
+        # the job writer carries no separate percent to forward into.
         writer.update(
             status,
             phase,
             message,
-            percent=percent,
             error_code=state.get("error_code") if isinstance(state.get("error_code"), str) else None,
             output=state.get("output") if isinstance(state.get("output"), str) else None,
         )
