@@ -384,7 +384,11 @@ class RunCase(unittest.TestCase):
         self.assertTrue(result.resolve().is_relative_to(result.parent.resolve()))
         self.assertEqual(
             [phase for phase in seen],
-            [("locating", 2), ("loading", 20), ("denoise", 85), ("export", 95)],
+            # The sequence the backend reports, in full. `sampling` is an added
+            # report the panel needs to name the diffusion stretch (the four
+            # existing reports said nothing between loading and denoise); the
+            # inference arguments below stay pinned exactly.
+            [("locating", 2), ("loading", 20), ("sampling", 30), ("denoise", 85), ("export", 95)],
         )
         self.assertEqual(
             recorded["load"],
@@ -416,7 +420,7 @@ class RunCase(unittest.TestCase):
         self.assertEqual(result.name, "job-42.glb")
         self.assertEqual(
             [phase for phase in seen],
-            [("locating", 2), ("loading", 20), ("denoise", 85), ("export", 95)],
+            [("locating", 2), ("loading", 20), ("sampling", 30), ("denoise", 85), ("export", 95)],
         )
         self.assertEqual(
             recorded["load"],

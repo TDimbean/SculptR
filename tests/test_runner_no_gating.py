@@ -81,9 +81,10 @@ class LiveCodeNamesNothing(unittest.TestCase):
                     msg=f"{name} still names {forbidden}",
                 )
 
-    def test_the_ui_never_draws_a_switch_on_the_runner_card(self) -> None:
-        # A switch is drawn by `prop(..., toggle=True)`: the runner card owns one
-        # transaction, so no drawn property on it is a statement to satisfy.
+    def test_the_ui_never_draws_a_switch_on_the_engine_or_component_cards(self) -> None:
+        # A switch is drawn by `prop(..., toggle=True)`: the Engine card owns one
+        # transaction and a component card owns one workflow entry, so no drawn
+        # property on either is a statement to satisfy.
         source = (Path(__file__).resolve().parents[1] / "sculptr" / "ui.py").read_text(
             encoding="utf-8"
         )
@@ -91,17 +92,25 @@ class LiveCodeNamesNothing(unittest.TestCase):
         cards = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef) and node.name == "_draw_runner_card"
+            if isinstance(node, ast.FunctionDef)
+            # CHANGED WITH T-074 P7: the panel's drawers are the Engine card, the
+            # stage card and the component body it composes -- one definition each.
+            and node.name in {"_draw_engine_card", "_draw_stage_card", "_draw_component_body"}
         ]
-        self.assertEqual(len(cards), 1)
+        self.assertEqual(
+            len(cards),
+            3,
+            msg="the Engine card, the stage card and the component body must each be defined exactly once",
+        )
         offenders = []
-        for call in ast.walk(cards[0]):
-            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
-                continue
-            if call.func.attr != "prop":
-                continue
-            if any(keyword.arg == "toggle" for keyword in call.keywords):
-                offenders.append(call.lineno)
+        for card in cards:
+            for call in ast.walk(card):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                    continue
+                if call.func.attr != "prop":
+                    continue
+                if any(keyword.arg == "toggle" for keyword in call.keywords):
+                    offenders.append(call.lineno)
         self.assertEqual(offenders, [])
 
 

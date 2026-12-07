@@ -1,6 +1,6 @@
 # SculptR
 
-SculptR is a Blender 4.2.1+ extension for image-to-3D generation, model management, texture repainting, and geometry enhancement. It opens in the 3D View sidebar (`N`) with **Generate** and **Models** tabs.
+SculptR is a Blender 5.3+ extension for image-to-3D generation, model management, texture repainting, and geometry enhancement. It opens in the 3D View sidebar (`N`) with **Generate** and **Models** tabs.
 
 ## Current scope
 
@@ -39,7 +39,7 @@ These checks use temporary directories and local child processes only. They do n
 ## Blender setup
 
 1. Package `sculptr` as the ZIP's only top-level directory.
-2. In Blender 4.2.1 or newer, install that ZIP as an extension.
+2. In Blender 5.3 or newer, install that ZIP as an extension.
 3. Open the 3D View sidebar and choose **SculptR**.
 4. In **Models**, choose a model directory.
 5. Supply a separately qualified SculptR runtime before inference. This repository does not create or modify Python environments.

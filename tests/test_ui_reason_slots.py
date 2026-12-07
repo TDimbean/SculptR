@@ -29,19 +29,17 @@ ROW_NAME = "reason_row"
 
 
 def _card_units(tree) -> list:
-    """The card drawers that carry a transfer status: the Downloads rows and a model card."""
+    """The card drawers that carry a transfer status: the Engine card and a stage card.
+
+    CHANGED WITH T-074 P7: the Models tab draws stage cards now, and a stage card
+    is the unit that carries the reason row; the component body below it carries
+    the bar but no notice row of its own.
+    """
     units = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
-        texts = {
-            inner.value
-            for inner in ast.walk(node)
-            if isinstance(inner, ast.Constant) and isinstance(inner.value, str)
-        }
-        if node.name == "_draw_transfer_rows" or (
-            node.name == "draw" and "sculptr.model_action" in texts
-        ):
+        if node.name == "_draw_engine_card" or node.name == "_draw_stage_card":
             units.append((node.name, node))
     return units
 

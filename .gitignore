@@ -18,3 +18,7 @@ unsloth-tmp/
 scratch_*.py
 *-run.txt
 diag.txt
+*.handoff/
+*.cache/
+%SystemDrive%/
+tests/

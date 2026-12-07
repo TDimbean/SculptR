@@ -181,6 +181,119 @@ def process_alive(pid: int | None) -> bool:
     return probe(pid) != EXITED
 
 
+# Seconds between 1601-01-01 and 1970-01-01 (134,774 days): the epoch the WOW64
+# `GetProcessTimes` forwarder counts creation ticks from, confirmed against a
+# spawned process on this machine.
+_PROCESS_CREATION_EPOCH_SECONDS = 11_644_473_600.0
+
+# How far after a lock's acquisition moment a holder may still be the holder: the
+# process that wrote a lock began before it wrote it, and start-up leaves well
+# under this, so a process created later than this is wearing a recycled number.
+LOCK_IDENTITY_SLACK_SECONDS = 5.0
+
+
+def process_creation_time(pid: int | None) -> float | None:
+    """The moment a process began, as `time.time()` seconds, or None when refused.
+
+    Liveness alone cannot name a lock's holder: pid numbers are recycled, so an
+    unrelated process can wear the number a dead engine wrote. The moment a process
+    began is its identity in the same clock the lock recorded, and it answers the
+    one question that matters: a process that began AFTER the lock was written
+    cannot have written it, so the holder is gone and the pid is a tenant.
+
+    Windows answers from `GetProcessTimes` on a handle opened for the pid; its
+    creation ticks run at 100-nanosecond intervals off the epoch that WOW64 names
+    as 1601-01-01, so the constant is that epoch's distance from 1970. Linux answers
+    from `/proc`: the process's own start ticks plus the machine's uptime place it on
+    the wall clock. A refused or unparsable probe answers None -- never a guessed
+    moment, and never a reclaim. A creation time the arithmetic places in the future
+    is the same refusal: an epoch this OS changed would otherwise read as identity.
+    """
+    import datetime
+
+    import datetime
+
+    try:
+        candidate = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if candidate <= 0:
+        return None
+    if sys.platform == "win32":
+        ticks = _creation_ticks(candidate)
+        if ticks is None:
+            return None
+        seconds = ticks / 1e7 - _PROCESS_CREATION_EPOCH_SECONDS
+    elif _proc_exists(candidate):
+        started = _posix_creation(candidate)
+        if started is None:
+            return None
+        seconds = started
+    else:
+        return None
+    now = time.time()
+    if seconds > now + 300.0:
+        return None
+    return seconds
+
+
+def lock_identity(pid: int, acquired_at: float | None) -> tuple[bool, float | None, str]:
+    """`(stale, moment the holder began, identity)` for the process a lock recorded.
+
+    The ONE rule the engine and the panel share, so neither can name a different
+    owner of one lock: the holder is gone when no process answers the number, or
+    when the process that answers it began after the lock was written -- a
+    recycled number cannot have written the lock it now wears. A probe the OS
+    refuses answers `unknown`, which is not stale: waiting on an unanswered
+    question is safe, taking over bytes that may be mid-write is not.
+    """
+    started = process_creation_time(pid)
+    identity = "unknown"
+    if started is not None and acquired_at is not None:
+        identity = "reused" if started > acquired_at + LOCK_IDENTITY_SLACK_SECONDS else "same"
+    return ((not process_alive(pid)) or identity == "reused", started, identity)
+
+
+def _creation_ticks(pid: int) -> int | None:
+    """Raw 100-nanosecond creation ticks from the OS handle, or None."""
+    import ctypes
+
+    handle, _error = _open_process_handle(pid)
+    if handle is None:
+        return None
+    values = [(ctypes.c_uint64 * 1)() for _ in range(4)]
+    try:
+        answered = int(_kernel32().GetProcessTimes(handle, *values))
+    except OSError:
+        _close_handle(handle)
+        return None
+    _close_handle(handle)
+    if not answered or not values[0][0]:
+        return None
+    return int(values[0][0])
+
+
+def _posix_creation(pid: int) -> float | None:
+    """Wall-clock moment a Linux process began, from /proc, or None."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stream:
+            fields = stream.read().split()
+        # Field 22 (1-based after the comm field, whose name may contain spaces).
+        start_ticks = int(fields[19])
+        with open("/proc/uptime", encoding="utf-8") as stream:
+            uptime = float(stream.read().split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+    return time.time() - uptime + start_ticks / 100.0
+
+
+def _proc_exists(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}").is_dir()
+    except OSError:
+        return False
+
+
 class ProcessWatch:
     """Lifetime monitor for one process, independent of any heartbeat file.
 

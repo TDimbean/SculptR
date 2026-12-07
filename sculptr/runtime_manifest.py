@@ -62,6 +62,16 @@ LICENSES: dict[str, dict[str, Any]] = {
             "stay a separate control on the model cards."
         ),
     },
+    "apache-2.0": {
+        "name": "Apache License 2.0",
+        "url": "https://huggingface.co/feyninc/FeyNobg",
+        "applies_to": ("code", "weights"),
+        "note": (
+            "The checkpoint card at the pinned revision declares license apache-2.0, "
+            "which covers the weights and the nobg code that reads them; the hub "
+            "relates that declaration and grants nothing of its own."
+        ),
+    },
     "mit": {
         "name": "MIT License",
         "url": "https://github.com/bytedance/Hi3DGen/blob/main/LICENSE",
@@ -74,6 +84,54 @@ LICENSES: dict[str, dict[str, Any]] = {
 }
 
 PLATFORMS: tuple[str, ...] = ("nt-x86_64", "posix-x86_64")
+
+
+# Plain-language text for one artifact, so the Runner card can say what it is
+# downloading, why the worker needs it, and which workers it serves. Keyed by the
+# first token of `artifact_id`, which is the family: it is the part of the id that
+# survives a platform or revision change, so one sentence covers both platforms.
+ARTIFACT_LABELS = {
+    "uv": "uv package manager",
+    "cpython": "Python interpreter",
+    "hi3dgen": "Hi3DGen adapter code",
+    "hunyuan3d": "Hunyuan3D adapter code",
+    "torch": "PyTorch",
+    "torchvision": "torchvision",
+    "torchaudio": "torchaudio",
+    "spconv": "spconv",
+    "xformers": "xformers",
+}
+ARTIFACT_PURPOSE = {
+    "uv": "builds each worker environment from the pinned wheel set; pinned so a repair resolves these same bytes rather than whatever the package index serves now",
+    "cpython": "the interpreter every worker runs on; a standalone build so the environment does not depend on whichever Python the host happens to ship",
+    "hi3dgen": "the module the hi3d worker imports at run time; vendored as a pinned archive because it is published as a repository, not as an installable wheel",
+    "hunyuan3d": "the module the hunyuan worker imports at run time; vendored as a pinned archive because it is published as a repository, not as an installable wheel",
+    "torch": "the tensor library and CUDA kernels a worker calls; the largest artifact here, and most of what an install moves",
+    "torchvision": "the image operators a pipeline calls; pinned with its torch build so a repair cannot mix versions mid-run",
+    "torchaudio": "the audio operators a pipeline calls; pinned with its torch build so a repair cannot mix versions mid-run",
+    "spconv": "the sparse convolution kernels the Hi3DGen decoder needs",
+    "xformers": "the memory-efficient attention the Hi3DGen model runs on",
+}
+
+
+def _artifact_family(artifact_id: str) -> str:
+    """The family token an artifact id begins with."""
+    return str(artifact_id).split("-", 1)[0]
+
+
+def _artifact_text(artifact_id: str, revision: str) -> tuple[str, str]:
+    """(label, purpose) for one artifact, or a stated unknown when unplanned.
+
+    An artifact this table never heard of still needs a sentence: the card cannot
+    draw nothing, and inventing a purpose for an unknown package would be a lie.
+    The id itself is the honest answer, and it reads as such.
+    """
+    family = _artifact_family(artifact_id)
+    name = ARTIFACT_LABELS.get(family, "")
+    if not name:
+        return (str(artifact_id), "no description is pinned for this artifact id")
+    label = f"{name} {revision}".strip()
+    return (label, ARTIFACT_PURPOSE.get(family, "required by the worker environment this plan builds"))
 
 
 def _artifact(
@@ -103,6 +161,7 @@ def _artifact(
     carries the date a value was read, so a pin re-measured later than the rest
     does not inherit the older date.
     """
+    label, purpose = _artifact_text(artifact_id, revision)
     return {
         "artifact_id": artifact_id,
         "kind": kind,
@@ -119,6 +178,11 @@ def _artifact(
         "verified": verified,
         "verified_on": verified_on,
         "note": note,
+        # Reader-facing text. Deliberately outside `journal_entries`, which
+        # projects the identity keys: a description is not part of the transfer
+        # identity, and putting one there would change every durable id on disk.
+        "label": label,
+        "purpose": purpose,
     }
 
 
@@ -126,6 +190,8 @@ _UV_BASE = "https://github.com/astral-sh/uv/releases/download/0.13.9"
 _PYTHON_BASE = "https://github.com/astral-sh/python-build-standalone/releases/download/20260929"
 _TORCH_INDEX = "https://download.pytorch.org/whl/cu124"
 _TORCH_FILES = "https://download-r2.pytorch.org/whl/cu124"
+_TORCH_INDEX_CU126 = "https://download.pytorch.org/whl/cu126"
+_TORCH_FILES_CU126 = "https://download-r2.pytorch.org/whl/cu126"
 _PYPI = "https://files.pythonhosted.org/packages"
 
 ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
@@ -138,7 +204,7 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             size=15567875,
             revision="0.13.9",
             target="uv/uv-x86_64-pc-windows-msvc.zip",
-            profiles=("hunyuan", "hi3d"),
+            profiles=("hunyuan", "hi3d", "segment"),
             license="mit",
             source="astral-sh/uv release 0.13.9 asset sidecar sha256",
             note="Pinned private uv binary; never placed on a global PATH.",
@@ -151,7 +217,7 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             size=39567674,
             revision="20260929",
             target="python/cpython-3.10.21-windows-x86_64",
-            profiles=("hunyuan", "hi3d"),
+            profiles=("hunyuan", "hi3d", "segment"),
             depends_on=("uv-win-x64",),
             license="mit",
             source="python-build-standalone release 20260929 SHA256SUMS",
@@ -304,6 +370,44 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             source=f"{_TORCH_INDEX}/torchvision index #sha256 and Content-Length",
         ),
         _artifact(
+            artifact_id="torch-2.8.0-cu126-win",
+            kind="wheel",
+            url=f"{_TORCH_FILES_CU126}/torch-2.8.0%2Bcu126-cp310-cp310-win_amd64.whl",
+            sha256="3b43acaa40ac87495d858bb1dbe574aaaff4e60e9da6221825ece694fd1d2b80",
+            size=2915462477,
+            revision="2.8.0+cu126",
+            target="wheels/segment/torch-2.8.0+cu126-cp310-cp310-win_amd64.whl",
+            profiles=("segment",),
+            depends_on=("cpython-3.10-win",),
+            license="mit",
+            source=f"{_TORCH_INDEX_CU126}/torch index #sha256 and Content-Length",
+            note=(
+                "The pinned FeyNoBg checkpoint stores its backbone in the modern "
+                "Swin key layout (bb.swin.encoder...q_proj / mlp.fc1), which only "
+                "transformers >= 5.9 publishes; every such release imports torch "
+                "symbols (DTensor, torch.float8_e8m0fnu, distributed.device_mesh) "
+                "that torch 2.4.0 does not have, so the segment worker needs its own "
+                "torch build. Measured 2026-11-25: torch 2.8.0 + torchvision 0.23.0 "
+                "+ transformers 5.20.2 loads all 930 checkpoint tensors strictly "
+                "(overlap 930/930) and yields a real matte; torch 2.4.0 + "
+                "transformers 5.5.0 matched only 405."
+            ),
+        ),
+        _artifact(
+            artifact_id="torchvision-0.23.0-cu126-win",
+            kind="wheel",
+            url=f"{_TORCH_FILES_CU126}/torchvision-0.23.0%2Bcu126-cp310-cp310-win_amd64.whl",
+            sha256="089d3fbeabf273a7f138c7fa2486289313ec57b002a4856f47eba52dace35e96",
+            size=6227571,
+            revision="0.23.0+cu126",
+            target="wheels/segment/torchvision-0.23.0+cu126-cp310-cp310-win_amd64.whl",
+            profiles=("segment",),
+            depends_on=("torch-2.8.0-cu126-win",),
+            license="mit",
+            source=f"{_TORCH_INDEX_CU126}/torchvision index #sha256 and Content-Length",
+            note="nobg/birefnet/modeling_birefnet.py needs torchvision.ops.deform_conv2d.",
+        ),
+        _artifact(
             artifact_id="spconv-cu124-2.3.7-win",
             kind="wheel",
             url=(
@@ -355,7 +459,7 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             size=17068176,
             revision="0.13.9",
             target="uv/uv-x86_64-unknown-linux-gnu.tar.gz",
-            profiles=("hunyuan", "hi3d"),
+            profiles=("hunyuan", "hi3d", "segment"),
             license="mit",
             source="astral-sh/uv release 0.13.9 asset sidecar sha256",
         ),
@@ -367,7 +471,7 @@ ARTIFACTS: dict[str, tuple[dict[str, Any], ...]] = {
             size=43753429,
             revision="20260929",
             target="python/cpython-3.10.21-linux-x86_64",
-            profiles=("hunyuan", "hi3d"),
+            profiles=("hunyuan", "hi3d", "segment"),
             depends_on=("uv-linux-x64",),
             license="mit",
             source="python-build-standalone release 20260929 SHA256SUMS",
@@ -687,6 +791,64 @@ PROFILES: dict[str, dict[str, Any]] = {
         "health_checks": ("python", "torch", "cuda", "spconv", "xformers", "dependencies"),
         "models": (),
         "memory_note": "Upstream targets a single dense inference pass; low-memory modes are used only where upstream provides them.",
+    },
+    "segment": {
+        "name": "FeyNoBg background-removal worker",
+        # Measured 2026-11-25 on this machine, not reasoned from metadata: the pinned
+        # FeyNoBg checkpoint carries 930 tensors in the MODERN Swin layout
+        # (`bb.swin.encoder.layers.N...attention.{q,k,v,o}_proj`, `mlp.fc1/fc2`) and
+        # declares `nobg_version: "0.2.0"`. nobg 0.3.2 with transformers 5.5.0 builds
+        # the 4.x backbone naming instead (`bb.encoder...self.query`, `intermediate.dense`):
+        # only 405/930 keys matched, the encoder stayed randomly initialized and the
+        # matte came out fully transparent. transformers 5.9.0-5.20.2 are the releases
+        # that publish the modern naming AND still install on cp310 (5.21+ needs
+        # requires_python >=3.11), but they import torch symbols torch 2.4.0 lacks, so
+        # this worker gets its own torch build -- see the cu126 wheel artifacts.
+        # Verified combination: torch 2.8.0 + torchvision 0.23.0 + transformers 5.20.2
+        # -> strict load (overlap 930/930, nothing missing or extra) and a real matte.
+        # nobg's own floor (`transformers[torch]>=5.4`) is satisfied by 5.20.2.
+        # This environment is deliberately separate from both other workers: Hunyuan
+        # pins transformers 4.48.0 and Hi3DGen pins torch 2.4.0, and neither can carry
+        # this stack. Nothing is upgraded in place for another worker.
+        "python": "cpython-3.10",
+        "torch": "2.8.0+cu126",
+        "cuda": "cu126",
+        "adapters": (),
+        # nobg ships as an installable wheel, so there is no vendored source tree and no
+        # import contract to copy into site-packages: the wheel IS the code, and its
+        # importability is proven by the "dependencies" health probe below.
+        "license_rule": "apache-2.0",
+        # Each pin is a floor the published metadata states, cut against cp310 and
+        # cross-checked by the load test above. transformers==5.20.2 is the newest
+        # cp310-compatible release with the modern Swin naming; its own floors are
+        # huggingface-hub<3.0,>=1.31.0 (1.22.0 fails them), tokenizers<0.24.0,>=0.23.1
+        # (0.23.2; 0.23.0 is not published) and safetensors>=0.8.0. regex==2025.11.3
+        # answers regex>=2025.10.22. numpy/pillow/pyyaml/tqdm repeat the versions
+        # already proven on this interpreter. loadimg==0.5.0 and nobg==0.3.2 are the
+        # pair the pinned checkpoint card states; requests==2.34.2 is what loadimg
+        # imports at its own module top, which uv does not pull in transitively.
+        "pypi_pins": (
+            "numpy==1.26.4",
+            "pillow==11.0.0",
+            "pyyaml==6.0.2",
+            "safetensors==0.8.0",
+            "tqdm==4.66.5",
+            "huggingface_hub==1.31.0",
+            "tokenizers==0.23.2",
+            "regex==2025.11.3",
+            "requests==2.34.2",
+            "transformers==5.20.2",
+            "loadimg==0.5.0",
+            "nobg==0.3.2",
+        ),
+        "optional_pypi_pins": ("nvidia-ml-py==13.615.71",),
+        "health_checks": ("python", "torch", "cuda", "dependencies"),
+        "models": ("feynobg",),
+        "memory_note": (
+            "One BiRefNet pass per view at the checkpoint's own 1024x1024 preprocessing "
+            "size, batch_size 1; the worker exits so its allocations are reclaimed before "
+            "any geometry worker starts."
+        ),
     },
 }
 

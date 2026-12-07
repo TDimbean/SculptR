@@ -19,6 +19,15 @@ ALLOWED_ACTIONS = {
     "repaint_texture",
     "enhance_detail",
     "clear_cache",
+    # Component removal: drop the artifacts of ONE disabled component, exactly
+    # those this build can prove it owns. The engine re-derives the desired plan
+    # and refuses anything an enabled component or a live job still needs.
+    "component_remove",
+    # Transport lifetime: a generated result lives in a per-job directory until
+    # Blender has imported it; this closes that directory once the import side
+    # has verified the objects. It is not a store-wide cleanup and reaches no
+    # model weights.
+    "transport_finalize",
     "shutdown",
     # Runner provisioning: one installation transaction and its controls. The
     # actions exist here so a hand-written command cannot reach provisioning
@@ -30,6 +39,15 @@ ALLOWED_ACTIONS = {
     "runtime_uninstall",
     "runtime_health",
     "runtime_status",
+    # Storage accounting: report what SculptR owns, and remove only what cleanup
+    # can prove it owns. "preview" answers without touching a file; "apply" acts
+    # on the automatic tier, which is the only tier the engine may act on alone.
+    "storage_cleanup",
+    # Full artifact integrity verification: hash the bytes at every registered
+    # external place (and the managed copy answering a registered pin) off the
+    # engine's own thread, reported through the task queue. The quick stat-based
+    # location check stays an operator-side action; only this hashes checkpoints.
+    "verify_artifacts",
 }
 RUNNER_ACTIONS = ALLOWED_ACTIONS - {
     "check_model",
@@ -38,7 +56,11 @@ RUNNER_ACTIONS = ALLOWED_ACTIONS - {
     "repaint_texture",
     "enhance_detail",
     "clear_cache",
+    "component_remove",
+    "transport_finalize",
     "shutdown",
+    "storage_cleanup",
+    "verify_artifacts",
 }
 JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 IMAGE_SUFFIXES = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
@@ -135,6 +157,10 @@ def validate_command(command: dict[str, Any], expected_session: str) -> dict[str
     action = command.get("action")
     if action not in ALLOWED_ACTIONS:
         raise CommandError("Unsupported action")
+    if action == "shutdown" and "grace" in command:
+        grace = command["grace"]
+        if isinstance(grace, bool) or not isinstance(grace, (int, float)) or not 0.0 < grace <= 30.0:
+            raise CommandError("shutdown grace must be a bounded positive number")
     if action in {"check_model", "download_model"}:
         if not isinstance(command.get("model_id"), str):
             raise CommandError("Model action requires model_id")
@@ -144,7 +170,57 @@ def validate_command(command: dict[str, Any], expected_session: str) -> dict[str
         _validate_inference(command, action)
     if action in RUNNER_ACTIONS:
         _validate_runner(command, action)
+    if action == "storage_cleanup":
+        _validate_storage(command)
+    if action == "verify_artifacts":
+        _validate_verify(command)
+    if action == "component_remove":
+        _validate_component(command)
+    if action == "transport_finalize":
+        _validate_transport(command)
     return command
+
+
+def _validate_storage(command: dict[str, Any]) -> None:
+    """Type the cleanup request: which tier, and whether anything may act.
+
+    Two decisions travel here and nothing else. `tier` says how far the search
+    reaches — "automatic" is the narrow, conclusive kind, "manual" is the
+    rebuildable kind the user has to agree to — and `decision` says whether this
+    job only reports ("preview") or removes ("apply"). An engine job that says
+    apply for the manual tier without the user's confirmation is refused here.
+    """
+    payload = command.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
+    tier = payload.get("tier", "automatic")
+    decision = payload.get("decision", "preview")
+    if tier not in {"automatic", "manual"}:
+        raise CommandError("payload.tier must be automatic or manual")
+    if decision not in {"preview", "apply"}:
+        raise CommandError("payload.decision must be preview or apply")
+    if decision == "apply" and tier == "manual" and payload.get("user_confirmed") is not True:
+        raise CommandError("The manual tier needs the user's confirmation, not a job's")
+
+
+def _validate_verify(command: dict[str, Any]) -> None:
+    """Type the full-verification request: at most which pins, and nothing else.
+
+    The request narrows the pass to named manifest paths; an absent or empty
+    request verifies everything this store registers. No place, no digest and no
+    verdict travels on the wire -- the engine reads the location document itself,
+    so a command cannot smuggle a proof in beside the request for one.
+    """
+    payload = command.get("payload")
+    if payload is None:
+        return
+    if not isinstance(payload, dict):
+        raise CommandError("Full verification payload must be a mapping")
+    pins = payload.get("pins")
+    if pins is None:
+        return
+    if not isinstance(pins, (list, tuple)) or any(not isinstance(name, str) or not name for name in pins):
+        raise CommandError("payload.pins must be a list of manifest paths")
 
 
 def _validate_runner(command: dict[str, Any], action: str) -> None:
@@ -196,11 +272,125 @@ def _validate_inference(command: dict[str, Any], action: str) -> None:
         raise CommandError("quality must be fast, high, or ultra")
     faces = settings.get("faces")
     seed = settings.get("seed")
-    if not isinstance(faces, int) or isinstance(faces, bool) or not 10_000 <= faces <= 1_000_000:
-        raise CommandError("faces must be between 10000 and 1000000")
+    # The face value stays the budget the job record has always carried; the
+    # backends consume no face budget and it promises no topology (T-074).
+    if not isinstance(faces, int) or isinstance(faces, bool) or not 2_000 <= faces <= 1_000_000:
+        raise CommandError("faces must be between 2000 and 1000000")
+    # T-074: the requested minimum was 1,000 VERTICES, not 2,000 faces, and a
+    # face count is not a vertex count. The vertex target is optional: absent or
+    # 0 keeps the mesh as sampled, anything positive names the vertex count the
+    # engine decimates toward and then reports the counts it actually reached.
+    vertex_target = settings.get("vertex_target", 0)
+    if (
+        not isinstance(vertex_target, int)
+        or isinstance(vertex_target, bool)
+        or not (vertex_target == 0 or 1_000 <= vertex_target <= 1_000_000)
+    ):
+        raise CommandError("vertex_target must be 0 (as sampled) or between 1000 and 1000000")
     if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed <= 2_147_483_647:
         raise CommandError("seed must be between 0 and 2147483647")
     if not isinstance(settings.get("texture"), bool):
         raise CommandError("texture must be boolean")
     if settings.get("texture_size") not in {1024, 2048, 4096}:
         raise CommandError("texture_size must be 1024, 2048, or 4096")
+    # The workflow the user wants travels as names, never as paths or bytes: the
+    # engine re-derives what it needs from the registry, and a disabled
+    # background-removal component means every supplied view must already carry
+    # a matte -- a policy the preprocessing half enforces, typed here so a
+    # hand-written command cannot skip it.
+    if "auto_remove_background" in command:
+        if not isinstance(command["auto_remove_background"], bool):
+            raise CommandError("auto_remove_background must be boolean")
+    if "workflow" in command:
+        value = command["workflow"]
+        if not isinstance(value, (list, tuple)) or any(not isinstance(name, str) for name in value):
+            raise CommandError("workflow must be a list of component names")
+        # The list is recorded verbatim into the job's durable row, so it stays
+        # bounded here: a component id is a name from the registry, never a path,
+        # and a hand-written command cannot grow the record behind the panel.
+        if len(value) > 8 or any(len(name) > 64 for name in value):
+            raise CommandError("workflow must be at most eight component names")
+    if "geometry_component" in command and not isinstance(command["geometry_component"], str):
+        raise CommandError("geometry_component must name one component")
+    # Which Blender document this job's result is meant for. The import side may
+    # receive a result only while that document is the one open, so the identity
+    # travels with the request rather than being guessed from a path. Optional
+    # because a command an older build wrote names no document -- and a row that
+    # names no document is never an authorized destination, so its result stays
+    # recoverable through the explicit Import action rather than being inserted.
+    if "destination" in command:
+        _validate_destination(command["destination"])
+
+
+def _validate_destination(value: Any) -> None:
+    """Type a recorded destination: a document, not a path alone."""
+    if not isinstance(value, dict):
+        raise CommandError("destination must be a mapping")
+    token = value.get("token")
+    if not isinstance(token, str) or not JOB_ID_PATTERN.fullmatch(token):
+        raise CommandError("destination.token must be an identity")
+    for name in ("project_path", "scene"):
+        entry = value.get(name)
+        if entry is None:
+            continue
+        if not isinstance(entry, str) or len(entry) > 1024:
+            raise CommandError(f"destination.{name} must be a bounded string")
+    # An unsaved document honestly names no path; the token and Blender's own
+    # session identity are what still separate two windows over one file.
+    for name in ("session_uid", "pid"):
+        entry = value.get(name)
+        if entry is None:
+            continue
+        if isinstance(entry, bool) or not isinstance(entry, int) or entry < 0:
+            raise CommandError(f"destination.{name} must be a non-negative integer")
+    saved = value.get("saved")
+    if saved is not None and not isinstance(saved, bool):
+        raise CommandError("destination.saved must be boolean")
+
+
+def _validate_component(command: dict[str, Any]) -> None:
+    """Type a component removal: which component, the desired plan, and consent.
+
+    Nothing here decides whether the removal is safe — the engine re-derives the
+    plan from `enabled` and refuses an artifact an enabled component or a live
+    job still needs. This only says the request names one real component, states
+    the whole desired set (so a missing name cannot read as "remove everything
+    else's dependency"), and carries the user's own confirmation.
+    """
+    payload = command.get("payload")
+    if not isinstance(payload, dict):
+        raise CommandError("Component removal requires a payload")
+    component_id = payload.get("component_id")
+    if not isinstance(component_id, str):
+        raise CommandError("payload.component_id must name one component")
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, (list, tuple)) or any(not isinstance(name, str) for name in enabled):
+        raise CommandError("payload.enabled must be a list of component names")
+    if component_id in set(enabled):
+        raise CommandError("An enabled component cannot be removed; uncheck it first")
+    if payload.get("user_confirmed") is not True:
+        raise CommandError("Component removal needs the user's confirmation")
+
+
+def _validate_transport(command: dict[str, Any]) -> None:
+    """Type the closing of one job's transport directory, and nothing wider."""
+    payload = command.get("payload")
+    if not isinstance(payload, dict):
+        raise CommandError("Transport action requires a payload")
+    job_id = payload.get("job_id")
+    if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
+        raise CommandError("payload.job_id must be a job id")
+    directory = payload.get("directory")
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise CommandError("payload.directory must be absolute")
+    if payload.get("decision") not in {"clean", "keep"}:
+        raise CommandError("payload.decision must be clean or keep")
+    # What the Blender side decided about the import, so the job's durable record
+    # can say the same. A row that says `imported` is never offered automatically
+    # a second time, even when `keep` left its directory in place.
+    import_state = payload.get("import_state")
+    if import_state is not None and import_state not in {"imported", "failed"}:
+        raise CommandError("payload.import_state must be imported or failed")
+    detail = payload.get("detail")
+    if detail is not None and (not isinstance(detail, str) or len(detail) > 256):
+        raise CommandError("payload.detail must be a bounded string")

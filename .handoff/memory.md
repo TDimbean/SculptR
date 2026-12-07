@@ -6,6 +6,21 @@
 
 ## Decisions
 
+- 2026-12-06 Mesh size is a VERTEX target (`vertex_target`: 0 = as sampled, else decimate toward
+  N), never a face budget. WHY: the pinned Hunyuan pipelines sample marching cubes at a fixed
+  octree resolution and export through `export_to_trimesh` with no face reduction applied (read in
+  the pinned adapter sources on disk), so the old `faces` control was a recorded budget the engine
+  never consumed, and a face count is not a vertex count -- no fixed 2:1 ratio exists. Decimation
+  uses pymeshlab quadric edge collapse, already a pinned hy3dshape dependency inside the runner
+  environment (no new backend); +-10% tolerance where exact topology is impossible; a decimation
+  failure keeps the sampled mesh and reports that instead of exporting a wrong size silently; the
+  export sentence always reports the ACTUAL vertex and face counts. `faces` stays as the legacy
+  recorded budget (property/protocol/record unchanged).
+- 2026-12-06 Blender 5.2 operator exits return only RUNNING_MODAL / CANCELLED / FINISHED /
+  PASS_THROUGH; `SCULPTR_OT_location_action.execute` used to return an invalid identifier at two
+  exits (GUI: `incompatible return value`). WHY: invalid identifiers raise AFTER the operator's
+  side effects ran, so an error path could look like a half-failed action to the user even though
+  the state change landed. Pinned by AST scan + behaviour tests + a real-Blender probe check.
 - 2026-11-15 Engine keeps running while Blender's main thread stalls, by checking
   the recorded client PID for liveness instead of trusting heartbeat freshness alone.
   WHY: Blender `bpy.app.timers` only fire when the main thread is free, so a long
@@ -1219,3 +1234,829 @@
    orphan `t-21256f87...` resume_stalled; `_record_pause`'s record choice; zero-count progress reports;
    and now provisioning re-fetching instead of crediting for a changed pin identity.
 4. Hermetic suite (289) proves NONE of the live evidence above; live passes are stated with sessions and job ids.
+
+## 2026-11-22 23:45 -- T-048 decisions, gotchas, dead ends (session m5tz)
+
+Decisions (with the why):
+1. Storage answer is TWO questions, not one: "how much does SculptR own" (categories derived from ownership
+   rules, one inode credited once) and "how full is the volume" (shutil capacity). The 94.2 GB figure was the
+   naive tree sum of the models root, which is neither; `sculptr/engine/storage.py` is the module that states
+   both, and `system.py` only reports it.
+2. Cleanup ownership is DERIVED, never a filename list: a file is SculptR-owned only if its path lands in a
+   category whose rule names this add-on's manifest/staging/journal layout, and disposable only if its
+   transfer is conclusively inactive, unreferenced by any non-superseded record, and past the write window.
+   Automatic tier = that evidence only; everything weaker (size-equal `.staged`, uv cache, unpacked staging)
+   is manual and needs preview + the user's confirmation, enforced at the protocol wire
+   (`user_confirmed is True`, else `manual_cleanup_unconfirmed`).
+3. Hardlink identity MUST use `os.stat(path)`, not `DirEntry.stat()`: on this NTFS root the DirEntry form
+   returns `st_ino = 0`/`st_dev = 0` for every entry (proved live), which invents 80 754 "shared pairs".
+   `st_nlink` histogram on the live root: {1: 3955, 2: 46}.
+4. Transfer staleness compares IDENTITY PER PAYLOAD, not a transfer-id digest and not a manifest-version
+   equality: the record's own manifest spelling (intent `pinned` first, then state `manifest`, then committed
+   payload paths) against the current pins by path + digest + length, with the pinned aggregate total as the
+   second spelling for when the intent that named the digests is gone. A manifest that only omits projection
+   keys stays resumable; a strict id-equality rule broke
+   `test_a_manifest_without_profile_names_still_provisions_the_pinned_workers` (IndexError on `swept.commands[0]`)
+   and that rule was abandoned.
+5. Artifact `label`/`purpose` live on `_artifact`, deliberately OUTSIDE `journal_entries`, because that
+   projection is the transfer identity; adding text there would move every transfer id and re-fetch 5.26 GB.
+   `runtime.artifact_plan` is the install-order projection and is NOT used for identity.
+6. The UI is a projection, never a state: `_runner_view(context)` builds one dict of slots,
+   `_draw_runner_card` draws fixed slots only. Card geometry must not change across status transitions.
+   A terminal job is never the card's current state (`_runner_job` refuses it; history belongs to Diagnostics).
+7. The runner install lock is reclaimed, not respected forever: `process_alive(holder)` decides; a dead holder
+   is unlinked (log `runtime_lock_reclaimed`), a live holder makes the request wait (`runner_command_deferred`,
+   `RUNNER_LOCK_DEFER_SECONDS` = 15 s env-tunable) rather than being refused with a suppressed message. The
+   string "Another runner install is already running" no longer exists in the repo.
+
+Gotchas:
+- `merged_records` carries `pinned` (the intent manifest) + `files` (the state payloads) and NO `manifest` key;
+  reading only `manifest` silently disables staleness detection (probe showed `manifest_entries: 0` for all 9
+  live records).
+- `transfer_inactive` must decide by the record's STATE (or `intent_request == "discarded"`); keying on
+  `intent_request == "requested"` returned False for installed transfers and produced zero cleanup candidates.
+- `total_bytes` in the scan is the naive tree sum, kept only for audit comparison; `deduped_bytes` is the real
+  figure and is what `system.py` reports as `used`. Category sums equal `deduped_bytes`, not `total_bytes`.
+- Sandbox: piped stdio spawns fail EPERM; probe scripts need `sys.path.insert(0, ".")` and must print with
+  `Write-Host`; scratch lives in gitignored `unsloth-tmp/`.
+- Two panel tests named the removed drawer (`_draw_transfer_rows`); restating them to the one-card rule kept
+  them stronger, and `test_ui_panel_sections.py` needed no change.
+
+Dead ends (do not retry):
+- Whole-store "usage by walking the folder" cannot separate SculptR's bytes from a user's files in the same root.
+- Comparing transfer ids to decide staleness (breaks projection-key evolution).
+- Reusing completed jobs as the runner's current state (contradicts a fresh install).
+- Deleting `.staged`/uv-cache automatically (no digest proof that the bytes are duplicate -> lies about savings).
+
+
+## 2026-11-23 00:31 -- T-048 layout-slot decisions (session m5tz, continued)
+
+Decisions (why):
+- A conditional row is a bug when it marks a STATUS transition: fold the information
+  into a fixed slot instead. Heartbeat joins the engine status row
+  (`Engine running (pid 4242) · Heartbeat 3s`); the recorded death joins the notice
+  slot; the notice row is drawn every frame with `NOTICE_SLOT` when empty. WHY: the
+  old `_draw_engine_failure` box appeared only while a death was recorded, so the
+  whole Folder section grew and slid the Change Folder / Open in Explorer buttons down
+  -- and it restated the engine's state a second time, which can disagree with the
+  status row. One state, one place, no reflow.
+- `_runner_view` states a bar in EVERY branch (0.0 not-downloaded / platform with no
+  pinned manifest, 1.0 installed) and `_draw_runner_card` draws it unconditionally.
+  WHY: a progress row that exists only while bytes are in flight moved the button row
+  between redraws -- found by `tests/test_ui_card_geometry.py`, not by hand.
+- The geometry a test may assert is the VERTICAL units (box / row / actions row /
+  progress). Buttons inside one actions row may swap labels and re-widen: column count
+  changes widths, never rows. WHY: the requirement forbids new vertical blocks and
+  demands controls swap in existing positions; forcing a constant button count would
+  add dead slots with no stated reason, which the UI-truth rule and existing tests
+  forbid. Stated as a limitation instead of papered over.
+- The engine's Recover/Start stays reachable when stopped (`enabled = not alive`), so
+  deleting the failure box's duplicate Recover/Diagnostics buttons lost no capability.
+
+Gotchas:
+- `ui.set_engine_notice` calls `_tag_view3d_redraw()`, which reads `bpy.context`; a
+  test stub must set `bpy.context = SimpleNamespace(window_manager=None)` or a notice
+  call raises AttributeError.
+- A recording layout must let `alert`/`enabled` be plain settable attributes, not
+  properties, and must return a fresh object from `operator()` whose attributes the
+  drawer assigns.
+- `Recorder.label` must record the TEXT (not just the kind) to assert "this fact is
+  stated exactly once".
+
+Test evidence: `tests/test_ui_card_geometry.py` (5 cases) drives the real drawers
+through a recording layout; batch Blender 5.2 registration after the surgery reads
+`classes: 31 panels_in_ui: 8 failures: 0`.
+
+
+## 2026-11-23 00:37 -- T-048 cleanup race + test coverage map (session m5tz)
+
+- Decision: cleanup distinguishes "already gone" from "could not remove". A candidate that vanished between the
+  plan and the apply (second engine, or a manual click during a startup pass) logs `storage_cleanup_race_lost`,
+  claims no bytes and no error; only a real OSError records a failure and leaves the file. `unlink()` stays strict,
+  never `missing_ok=True`. WHY: two owners may plan the same abandoned file; whoever loses must not count those
+  bytes a second time and must not print a failure the user cannot act on. Proven by
+  `test_a_file_another_owner_already_took_is_not_counted_or_reported_as_failure`.
+- Gotcha: the live startup probe writes its own log line into `engine.log`, so `sculptr_bytes` read back after a
+  pass is 176 B larger than the previous run (56 454 731 080 vs 56 454 730 904). Not drift: the log is inside the
+  scanned tree (`logs` category).
+- Coverage map for the objective's ten behaviours (where the proof lives, so a later session does not re-hunt):
+  1 pause/resume/retry works -> `tests/test_ui_transfer_controls.py` (controls on the card),
+  `tests/test_engine_runner_resume.py` (offsets carried, resume routes by channel), Blender GUI = manual.
+  2 HTTP partial semantics (range served/ignored, If-Range validator, 416) -> `tests/test_hub_transfer.py`
+  (`test_a_range_the_server_did_not_serve_is_rejected`, `test_server_that_ignores_ranges_forces_an_explained_clean_restart`,
+  `test_416_never_deletes_saved_bytes`), `tests/test_engine_recovery.py` (validator re-offered).
+  3 never appending a full response to a partial + quarantine of unverifiable prefixes ->
+  `tests/test_hub_transfer.py`, `tests/test_hub_manifest.py`, `tests/test_hub_staged_identity.py`.
+  4 bounded retries / stall with an actionable error -> `tests/test_engine_runner_resume.py`
+  (`RESUME_STALL_ATTEMPTS`, `resume_stalled`, wait window, progress clears the budget).
+  5 restart reconciliation of persisted jobs with real files -> `tests/test_engine_recovery.py`,
+  `tests/test_engine_runner_resume.py`, `tests/test_journal_migration.py`.
+  6 coalescing duplicates, distinct artifacts distinct, concurrency-safe installs ->
+  `tests/test_download_architecture_recovery.py` (lock reclaim/defer, profile identity) + T-048c5 race case.
+  7 stable artifact identity + human-readable text -> `tests/test_runtime_manifest.py`, `runtime.py::artifact_plan`.
+  8 storage accounting + safe idempotent cleanup -> `tests/test_download_architecture_recovery.py`,
+  live pass over the real root (log line quoted in the session log).
+  9 one card per model + exactly one Runner card + bounded rows -> `tests/test_ui_card_geometry.py` (5 cases),
+  `tests/test_ui_transfer_controls.py`, `tests/test_ui_reason_slots.py`, `tests/test_ui_panel_sections.py`.
+  10 persistent state vs presentation -> `tests/test_runtime_progress.py` (persisted runtime state stays honest),
+  `tests/test_health_probe_honesty.py`, `tests/test_download_architecture_recovery.py` (identity rules).
+  Still manual only (Blender GUI): drawn rows, pause/resume/retry presses on a live transfer, cleanup preview +
+  confirm in the panel.
+
+
+## 2026-11-23 00:52 -- T-048c6 persisted state vs real files (session m5tz)
+
+Decision: the engine reconciles `installed` journals against the disk at startup (`_reconcile_installed_payloads`,
+before the cleanup plan). An `installed` record whose credited payload is absent or the wrong size becomes `failed`
+with `error_code="payload_missing"` and a message naming Retry; the runner channel and superseded records are skipped;
+nothing is re-fetched. WHY: a journal that claims installed bytes that are gone is the one state that lets the card
+say "Installed" with nothing behind it and offer nothing to press; state must agree with the disk before
+presentation, and before cleanup decides what a store's state is. Proven both directions: missing bytes flip the
+record, healthy bytes produce NO event and stay `installed`.
+
+Gotchas:
+- `TransferStateJournal.mark_file(record, path, **changes)` RETURNS the updated record. Call it unassigned and then
+  `finish(record, ...)` and the journal is rewritten from a STALE in-memory record, losing the flags you just set.
+  Same shape for `update`. Assign the return value every time.
+- `pinned_from_catalog(CATALOG[model_id])` spells model rules as `{path, sha256}` nested under repository entries;
+  hermetic fixtures must write their payload files AT the rule path (`root / rule["path"]`) or `superseded()` calls
+  the record history and the reconciliation quietly skips it.
+
+Live fact: the live models root has zero installed-but-missing payloads (`probe_reconcile_live.py` prints `events: []`),
+so the reconciliation never rewrote a healthy record there. The texture record's `Notice.txt` at offset 0 and the bare
+`slat_dec_mesh_swin8_B_64l8m256c_fp16.safetensors` inside `hi3d.partial` stay OBSERVED, not proven.
+
+
+## 2026-11-23 00:57 -- T-048c7 card follows the reconciled truth (session m5tz)
+
+- Decision: the card's buttons are a projection of the RECORD, so a reconciled record must change them. Proven by
+  `tests/test_ui_installed_truth.py`: `failed` + `payload_missing` offers Retry (never the disabled "Installed"),
+  prints the engine's own message; `installed` keeps the disabled "Installed", states `on disk` on a full bar, and
+  is never offered Retry. WHY: the whole objective separates persistent state from presentation, and "no
+  contradictory states" only holds if the controls follow the reconciliation, not the old claim.
+- Gotcha: a recorder that must capture the drawer's `operator.action = "retry"` needs an object overriding
+  `__setattr__`. A class cannot also keep its recorder handle: the constructor's `self.rows = rows` is itself
+  intercepted by that `__setattr__`. Build the object inside a closure that already holds the rows list
+  (`def _press(rows): class Press: def __setattr__(...): rows.append(...)`).
+- Test reading: `Recorder.operator` must return a FRESH handle per call, since one Blender row configures several
+  operators; the last one's sets are not the first one's action.
+
+
+## 2026-11-23 01:00 -- T-048c8 headless Blender cannot be made to draw the panel (session m5tz)
+
+- Dead end, recorded to stop re-hunting: a WINDOWED Blender 5.2 launched detached (`--python`, no `-b`) registers the
+  panels and reports no failures, but calls ZERO panel `draw` functions while the app idles waiting for input. Blender
+  5.2 has no headless redraw request: `bpy.context.request_redraw` absent; of the window manager's 119 attributes none
+  is a redraw/request/dirty entry point (`preview*`, `invoke_*`, `event_timer_*`, `draw_cursor_*` are the near misses);
+  `scene.frame_set` does not dirty the side bar. So drawn rows / live button presses / cleanup confirm stay HUMAN steps.
+- Gotcha: to wrap a Panel's `draw` for such a probe, assign a PLAIN function to the class attribute. `types.MethodType`
+  fails at `register_class` with `expected Panel ... class "draw" attribute to be a function, not a method`.
+- Accurate enable step for any manual checklist: enabling the add-on runs `sculptr.register()` = property/operator/UI
+  classes + `register_properties()` + `start_runtime_poll()` + deferred engine-bootstrap timer (`bpy.app.timers`,
+  first_interval 1.0 s). A probe that only registers classes skips the poll + bootstrap, so it never refreshes
+  `_SNAPSHOT` and the storage line reads "Calculating".
+
+
+## 2026-11-23 01:16 -- T-048c9 model truth vs runner truth (session m5tz)
+
+- Behaviour fact (real, not invented): `_runner_job` returns ACTIVE jobs from the scan, then falls through to
+  `find_job(_SNAPSHOT, settings.runner_job_id)` result -- so a TERMINAL (failed) runner job is the Runner card's own
+  ONLY through the saved `runner_job_id` route. A test that leaves `runner_job_id` empty sees the not-installed view,
+  not the failure. Set it on the stub settings to exercise the failed branch.
+- Test technique: the model card's `draw()` renders the Runner card in the SAME frame, after the per-model loop. Any
+  whole-frame claim ("no install action recorded") is false by construction. Split the recorded rows at each `box`
+  (`_card_slices`) and pin one slice per catalog model plus ONE Runner slice; scope wiring claims to the model slices.
+- Wiring claims use the recorded `set` rows (`action`, `model_id`, `job_id`, `transfer_id`), not the operator name:
+  the same operator id (`sculptr.runtime_action`) serves Cancel/Resume/Retry/Repair/Update/Uninstall, so the action
+  value is what distinguishes them.
+- Suite: `Ran 316 tests in 25.8s` `OK`; graph 1 892 nodes / 5 171 edges / 79 communities.
+
+
+## 2026-11-23 01:22 -- T-048f completion report + test-restatement discipline (session m5tz)
+
+- Discipline for restating a pre-existing test when a requirement legitimately changes its claim: show the diff and say
+  why the new rule is stronger. `tests/test_ui_transfer_controls.py`: `test_downloads_section_offers_no_controls`
+  required a read-only `Downloads (N)` report to exist (`assertIn('text=f"Downloads ({len(records)})"', source)`); this
+  task removes that collection, so the case became `test_no_transfer_row_collection_survives` -- `rows == []` AND
+  `assertNotIn("Downloads (", source)` -- which subsumes the old "no controls" pin and kills any renamed revival. The
+  module's other three cases untouched. NEVER keep an old pin that contradicts the new requirement, and never weaken one
+  to get green.
+- Report practice: write the completion report into the session log (not only the chat) with MEASURED numbers, and re-measure
+  before writing (drift note: engine.log grows while the engine runs, so a later `scan()` reads ~137 B more than the
+  post-cleanup figure -- explain drift instead of pretending the numbers match).
+- Facts to reuse without re-measuring: models root now total 56,568,386,369 B / owned 56,454,731,256 B / shared 113,655,113 B over 276 paths /
+  foreign 0 / 9 journals; volume total 1,022,607,298,560 B / free 195,987,300,352 B; automatic plan 0 files, manual
+  plan 38,768 files / 13,659,954,982 B. Before cleanup: 101,153,948,785 B (94.19 GiB) -> removed 7 files / 44,585,562,768 B.
+- Deliverable location: `.handoff/log/2026-11-22-m5tz.md` -> "2026-11-23 01:22 T-048f -- COMPLETION REPORT" plus the
+  "MANUAL BLENDER CHECKLIST (hand steps, exact)" six steps.
+
+
+## 2026-11-23 01:31 -- T-048g live manual cleanup tier through the engine dispatcher (session m5tz)
+
+- Technique that made the live manual tier observable: patch `daemon_module.JobStateWriter` with a FACTORY function
+  (not a subclass) that keeps the real instance, wraps its `update` with a closure that appends `[args, kwargs]` to a
+  tracker and then calls the ORIGINAL bound method -- no recursion, and `_run_job` picks the patched name up at line
+  1488 because it is a module-level reference. Capture is the same answer the card would display.
+- Live facts to reuse without re-measuring: manual preview over the live store answers
+  `Cleanup would free 38768 file(s) (13659954982 bytes); nothing removed` with `completed_bytes=0`; the diagnostics log
+  gains `storage_cleanup_preview tier=manual files=38768 bytes=13659954982`; an unconfirmed manual apply is refused
+  before the job runs (`CommandError: The manual tier needs the user's confirmation, not a job's`, 0.0 s, zero updates);
+  the live scan is unchanged in every category count and in the plan (38,768 files) with only ~+100 B drift from the
+  user's live engine appending `engine.log`.
+- Cost fact for the UI: a manual plan scan of 38,768 files takes ~12 s -- far too slow per frame. The card pays none of
+  it because `ResourceSampler._storage()` caches its report for 10 s and the card reads
+  `storage["cleanup"]["manual_bytes"]`. Any future cleanup UI work must keep that boundary: preview happens on a press,
+  never per draw.
+- Scratch probes for live engine paths belong in `unsloth-tmp/` (gitignored), must `sys.path.insert(0, ".")`, must not
+  pipe stdio, and must write their own session journal under the probe dir so the LIVE journals stay untouched.
+
+
+## 2026-11-23 01:41 -- T-048h cleanup answer in the panel; hidden conditional row (session m5tz)
+
+- Finding: a geometry claim that compares only a PREFIX of the vertical units ("up to the first actions row") hides
+  growth AFTER the controls. `SCULPTR_PT_folder.draw` ended with `if busy: hint = layout.row()` -- a real new vertical
+  block on every busy transition that no earlier test could see. Compare the WHOLE unit list idle-vs-busy
+  (`assertEqual(busy_units, idle_units)`) when claiming a section does not move; restating my own claim this way is
+  strictly stronger, and the pre-existing pins stayed green untouched.
+- Pin-preservation rule when moving UI text: `tests/test_ui_notice_rows.py` requires the exact 65-char sentence to
+  survive in `ui.py` and to be <= `MAX_LABEL_CHARS` (70); `tests/test_ui_transfer_controls.py` requires it as a string
+  constant inside the change-button drawer with `has_active_jobs` gating. So the fix kept the sentence verbatim and
+  changed WHERE it is drawn (always-present slot, `NOTICE_SLOT` when idle), never the sentence.
+- New slot pattern: `_cleanup_report()` = newest TERMINAL `storage_cleanup` job message, whitespace-normalized,
+  clipped to 70, empty while running; `_draw_storage_cleanup` = three always-present rows (answer / plan / action).
+  The engine's sentence is the reader's echo of their press: `Cleanup would free 38768 file(s) (13659954982 bytes);
+  nothing removed`. Limitation: it repeats the last answer until a new request supersedes it.
+- Cost boundary again: a manual plan scan is ~12 s over 38,768 files -- it must never happen in a draw; the sampler
+  caches 10 s and cleanup happens only on a press.
+- Suite: `Ran 317 tests in 26.018s` `OK`.
+
+
+## 2026-11-23 01:50 -- T-048i layout audit by AST (session m5tz)
+
+- Technique that found a defect no state-pair test had: `unsloth-tmp/audit_layout_branch.py` parses `sculptr/ui.py` and
+  lists every `layout.row()/box()/column()` created ONLY inside an `if`, per function. Testing two states proves
+  equality for those two states; the AST audit names every site that CAN appear or disappear. Keep the script, re-run
+  after any layout edit, and read the finding list instead of re-deriving it.
+- Findings that were left ALONE on principle (scope discipline, recorded so nobody "fixes" them by reflex):
+  `_draw_job_card` (the Cache / Generation / Enhancement utility job cards -- a saved job id for a one-shot user action,
+  not a model download and not the runner transaction) and `SCULPTR_PT_image.draw` (the GENERATE tab's own panel).
+  Both are outside the ten areas of this task. The model card's `actions.column()` calls inside ONE aligned actions row
+  are allowed: the decision pins VERTICAL units, and buttons may swap/re-widen inside one actions row.
+- Root panel pattern now: the error box and its label row are drawn every frame (`alert = bool(_RUNTIME_ERROR)`,
+  `_RUNTIME_ERROR or NOTICE_SLOT`, `icon="ERROR"` only with an error). The Root panel is above every child panel, so
+  growth there moves the whole sidebar.
+- Suite `Ran 318 tests in 24.672s` `OK`; Blender batch `classes: 31 panels_in_ui: 8 failures: 0`; graph
+  1 902 nodes / 5 184 edges / 86 communities.
+
+
+## 2026-11-23 02:12 -- T-048k live card truth driven through the real bridge (session m5tz)
+
+- Technique that found three live lies at once: drive the REAL read path over the user's store -- set
+  `BridgeClient._model_root` directly, call only the pure read `_empty_snapshot()` (no engine start), then draw the
+  Runner card with the stubbed-Blender Recorder reused from `tests/test_ui_card_geometry.py`
+  (`importlib.import_module("tests.test_ui_card_geometry")` exports `ui`, `Recorder`, `_context`, `_words`, `_vertical`).
+  Words/units printed this way are what Blender would receive. Scripts: `probe_live_card_truth.py`, `probe_live_runner_card.py`.
+- Root-cause detector that cost one grep: a key the reader asks for that the writer never produces. `installed_at` had
+  exactly 1 hit repo-wide (the reader `runtime.status`), `ready` had 0 producers -- so an installed runner could never
+  read installed and the card pressed "Download & Install Runner" over 5.5 GB. Fix belongs at the WRITER
+  (`RunnerInstaller._persist`, which runs only after every pinned artifact closed, `_close_transfer`, environments built,
+  health checked): stamp `installed_at`, keep the first stamp, uninstall sets None. Reader stays honest: installed when
+  the stamp exists OR the named interpreter is on disk.
+- Identity rule (state before presentation, one authority): `bridge.py` imports
+  `from .engine.storage import superseded as _transfer_superseded` and caches `_transfers_current` on the transfer-cache
+  refresh (never per frame); the snapshot carries `current_transfer_ids`; `_models_from_jobs(jobs, transfers, current_ids)`
+  skips (a) non-current transfer records and (b) TERMINAL jobs of a gone identity; `_transfers_by_model()` replaces the
+  `{model_id: record}` comprehensions so `transfer_for_model` never lands on the last record; `ui_helpers.find_model_state`
+  applies the same rule in its job-scan fallback. Live: 200 archived job states (141 `model_id == "runner"`, newest
+  `failed` with `t-4cd38612` stamped LATER than the durable record) decided nothing on any card afterwards.
+- Honest boundary: the ~180 junk job states (resume-bug leftovers + my earlier probes) stay in
+  `<models>/.sculptr/jobs` as diagnostic history; cleanup must not delete journals. Probe side effect recorded: earlier
+  probes ran with `models_directory = LIVE`, so their archive writes went into the user's store -- their SESSION journal
+  was probe-scoped, the archive directory is shared. A live probe that touches the engine must expect archive writes.
+- Suite `Ran 323 tests in 25.462s` `OK`; new test classes: `ModelRowTruth` (test_download_architecture_recovery),
+  `InstalledClaim` (test_runtime_state), installed-runner case (test_ui_installed_truth).
+
+
+## 2026-11-23 02:55 -- T-048m settled-transfer rule; live rows driven through the real merge (session m5tz)
+
+- Probe shape that finds card lies without Blender: rebuild the rows the bridge merges TODAY -- `jobs_directory(LIVE).glob
+  ("*.json")` + `BridgeClient._normalize_job` fed into `_models_from_jobs` / `ui._runner_job` -- and print what answers what
+  (`probe_live_model_rows.py`, `probe_runner_job_source.py`). The live store said `runner: failed` on its model row and drew
+  `Paused -- resume when ready` with Resume/Retry over 5,519,090,195 B of verified artifacts, while its durable transfer
+  `t-cd8d884f...` said installed. Two contradiction classes, not one: superseded identities AND the CURRENT identity whose
+  transaction has since settled.
+- The rule that keeps state above presentation: the durable record wins when it says the transaction settled
+  (`_SETTLED_TRANSFER_STATES = {"installed", DISCARDED_STATE}`, judged on `_reconciled_state` first because the engine's
+  own reconciliation outranks a raw journal word). Bridge returns `(current, settled)` from one cache pass and caches
+  `_transfers_settled`; `_models_from_jobs` replaces a TERMINAL row of that identity with the settled words
+  (`_SETTLED_ROW_STATUS`: installed->installed, discarded->cancelled = the row vocabulary already used elsewhere). A row that
+  is still MOVING (`retrying`/`verifying`) answers for itself -- silencing it would hide work the engine is doing now, and
+  that asymmetry is exactly what the pinned test `test_work_that_can_still_advance_still_answers_the_card` protects.
+- UI mirror: `_runner_job` gates every candidate through one `_answers()` predicate (runtime action + current identity +
+  `paused` accepted only while `_runner_transaction_open()`), and the post-failure saved-job-id route became EXPLICIT
+  (`if saved and _job_of_current_identity(saved) and _runner_transaction_open(): return saved`) instead of falling out of
+  `return job or {}`.
+- Leak lesson (why the first shape failed, `'Resume' unexpectedly found in ['Resume','Retry']`): `job = find_job(...)` then
+  `return job or {}` returns a row that already failed the ACTIVE test -- an accidental route, invisible in review. Deleting
+  it outright broke an honest pinned behaviour (after a failure the panel's Retry presses come from the saved row), so the
+  fix made the route explicit and gated, and the log records the near-miss per the debugging law.
+- Suite `Ran 325 tests in 25.454s` `OK`; `graphify update .` rerun after these bridge/ui edits.
+
+
+## 2026-11-23 03:05 -- T-048n runner-artifact inventory in a text slot (session m5tz)
+
+- Layout-law answer to "describe every runner artifact": the card already has four fixed text slots, so the inventory joined a
+  slot instead of adding rows. `ui._runner_inventory_text()` = count of the pinned plan entries credited `installed` in the
+  durable record's `files`, joined with the record's pinned `total_bytes`. Live: `Runner version runner-1-2026-11 · 12 pinned
+  artifacts verified · 5.14 GB`, units still 7 (`box,row,row,row,row,progress,actions`). A row per artifact would grow with the
+  plan and is the shape the audit forbids.
+- Honesty rule worth reusing: derive the claim from what the record credits, never from the plan alone. A record with no `files`
+  states bytes only -- no "n of N"; a record crediting every plan entry states `N pinned artifacts verified`. The full
+  per-artifact sentence (what it is / why provisioning needs it / which environment it serves) is pinned in `runtime_manifest`
+  and reachable in diagnostics; repeating it four times on the card is noise the brief's compactness criterion rejects.
+- Shared accessor: `_runner_current_record()` (the current durable runner record from `transfers_by_model`) now feeds both
+  `_runner_artifact` and `_runner_inventory_text`, so the card reads one record and cannot disagree with itself. Consequence
+  worth remembering: tests that drive the card must set `transfers_by_model`, which is what the bridge produces -- a snapshot
+  without it means "no record knowledge", not "no runner".
+- Suite `Ran 326 tests in 25.468s` `OK` exit 0 (module `test_ui_installed_truth` 8 OK / 0.047 s); real Blender 5.2 batch
+  `classes: 31 panels_in_ui: 8 failures: 0`. Files: `sculptr/ui.py`, `tests/test_ui_installed_truth.py`.
+
+
+## 2026-11-23 03:15 -- T-048o cleanup answer slot made honest (label + date + readable numbers)
+
+- Live drive of the real merge found the storage area lying like the Runner card had: the answer slot quoted an earlier
+  session's preview job verbatim (`Cleanup would free 38768 file(s) (13659954982 bytes); nothing removed`) with no label and
+  no date, while the live plan row beneath it was blank until the sampler measured. Pattern to reuse: a UI slot that shows a
+  HISTORY row must say it is history -- label the sentence with what it answers and stamp when the engine wrote it.
+- Numbers come from the job row's own fields (`completed_bytes`, `total_bytes` + `phase` written by `daemon._storage_cleanup`),
+  never from parsing the engine's sentence: `preview` -> reclaimable from `total_bytes`; `applied` -> `X freed` when the
+  removed bytes reach the plan, otherwise `X of Y freed`. A partial cleanup stated as a whole one is the lie this rule kills.
+  `format_bytes` prints one decimal (`12.7 GB`, not `12.72 GB`) -- verified before writing the assertion, which is how the
+  first FAIL (`'12.72 GB' not found`) turned into a correct test instead of a guess.
+- `tests/test_ui_card_geometry.py` was strengthened, not weakened: units equal across idle/completed/applied/running, answer
+  stated exactly once, nothing stated while running or idle, `Last cleanup:` present, no raw `13659954982` anywhere. Module
+  7 OK / 0.030 s; suite `Ran 326 tests in 26.661s` `OK` exit 0.
+- Boundary that keeps the two layers consistent: the engine writes the verbatim machine sentence into the job state and
+  `engine.log`; the card renders the human version of the same numbers. Neither re-measures the other.
+
+
+## 2026-11-23 03:20 -- T-048p storage line: capacity answered without an engine, ownership never invented
+
+- Live drive of `BridgeClient._empty_snapshot()` over the user's store exposed a whole class of lie: `Calculating SculptR
+  storage...` printed in every idle session. Pattern: a placeholder that implies ongoing work must only print while work
+  runs; else state the truth (`not measured yet`) and answer whatever half IS knowable.
+- Fact layering that keeps the two questions standing in every state: the volume capacity is an OS fact (`shutil.disk_usage`,
+  microseconds) so the bridge answers it always; the owned bytes are a tree measurement only an engine session performs, so
+  they stay `None` until measured. Merge rule that made this safe: spread `_volume_bytes(root)` AFTER the None defaults in
+  both fallback dicts, so a known key overrides only its own missing slot and an unreadable volume keeps `None` (no zeros).
+- `storage_label` four states: owned+capacity measured -> `SculptR storage 52.6 GB · volume 952.4 GB · 182.3 GB free`;
+  unmeasured store -> `Volume 952.4 GB · 182.3 GB free · SculptR storage not measured yet`; pre-split engine ->
+  `SculptR folder ... · volume ...`; nothing known -> `SculptR storage not measured yet`. The word `Calculating` was
+  removed, not softened.
+- Test area with NO prior coverage: the disk split. `tests/test_ui_storage_words.py` (5 cases) pins ownership first,
+  capacity separate, a folder-only number never wearing the owned label, the no-session snapshot equal to
+  `shutil.disk_usage` of that very directory with `sculptr_bytes is None` (inventing ownership is the trap this kills), and
+  the honest unknown sentence. Fixture sizes checked through `format_bytes` first (one decimal -> `177.0 GB`).
+- Suite: 5 OK / 0.003 s module; whole `Ran 331 tests in 25.833s` `OK` exit 0, zero failures/skips (326 -> 331).
+  Files: `sculptr/bridge.py`, `sculptr/ui_helpers.py`, new `tests/test_ui_storage_words.py`.
+- Boundary kept: the bridge answers ONLY the OS capacity; no tree scan ever runs on the UI's hot path, and the engine's
+  sampler stays the only source of owned bytes.
+
+
+## 2026-11-23 03:28 -- T-048q the manual cleanup tier planned bytes and never removed them (silent no-op root-caused)
+
+- THE LIE: `apply_cleanup` filtered `tier != "automatic"` while `Clean up now` requests the manual tier. Live manual plan
+  38,768 files / 13.66 GB -> the button removed nothing, the card had promised those bytes, and its answer said
+  `Cleanup removed 0 file(s)`. Pattern to keep: a PLAN layer and an APPLY layer must share the same tier vocabulary, and a
+  skipped tier is a silent no-op that both the promise and the report disagree with.
+- FIX SHAPE: `apply_cleanup(..., tiers=("automatic",))` -- the tier the caller may act on is the caller's decision, not a
+  guess inside the shared helper; the default preserved every existing caller (startup pass, existing apply tests) untouched,
+  which is why the change stayed scoped instead of rewriting the cleanup engine.
+- Confirmation chain that keeps the manual tier safe three times over: `protocol._validate_storage` refuses a manual apply
+  without `user_confirmed is True`; the card asks the user before sending; the engine still needs `confirm`.
+- New coverage: (a) installed pinned final with an OLD mtime + same-size `.staged` duplicate -> the manual plan names only
+  the duplicate, an ungranted apply removes 0 and leaves it, the granted apply removes exactly 1/4096 B and the final
+  survives (kills any age-keyed rule); (b) `ManualCleanupAct` drives the real `EngineDaemon._storage_cleanup` -- preview
+  event with bytes and both files intact, applied event files=1 bytes=4096 with the duplicate gone and the final intact,
+  and the same request twice -> exactly one applied event (idempotence).
+- Fixture trap that produced the first FAIL: an unpinned final path classifies `foreign`, and `foreign` can never be a
+  duplicate of an installed artifact. Pinned spellings must come from `CATALOG` rule paths
+  (`hunyuan3d-dit-v2-1/model.fp16.ckpt`), not from invented ones.
+- Suite: module 24 OK / 0.676 s; whole `Ran 335 tests in 25.880s` `OK` exit 0, zero failures/skips (331 -> 335).
+  Files: `sculptr/engine/storage.py`, `sculptr/engine/daemon.py`, `tests/test_download_architecture_recovery.py`.
+- Not run on the user's store: applying the live 13.66 GB manual plan would delete their rebuildable files and needs their
+  own click; left as the in-app manual step.
+
+
+## 2026-11-23 03:40 -- T-048r a retired transfer identity held the Folder gate busy with no way out
+
+- LIVE SHAPE (`probe_live_busy_gate.py`, user's store: 200 archived job states + 9 durable records): `has_active_jobs`
+  returned True with zero jobs in progress. Sole driver: `transfer_busy` on a `retrying` record whose transfer_id was
+  not among the 5 current ids -- an identity the pins had replaced. Consequence on the panel: "Download running..." hint
+  forever, Change Folder greyed, and NO card able to pause or cancel that identity -> dead end for the user.
+- ROOT PATTERN: layers must share ONE identity authority. The cards used `storage.superseded`, the gate did not; a
+  gate that can only be cleared by a control the cards refuse to draw is unsolvable by construction.
+- FIX SHAPE THAT KEEPS DIAGNOSTICS: stamp rather than filter. `transfer_records()` adds `superseded` to each record
+  COPY (id not among the current ids `_current_transfer_ids` already computed); the record still lives in `transfers`
+  for diagnostics. `transfer_busy` treats the stamp as fact and keeps the old conservative reading when the key is
+  absent -- so hand-built snapshots and every other caller keep their behaviour, and the change stays one predicate.
+- The asymmetric rule survived the change and is now pinned by tests: a CURRENT `retrying` record still holds the
+  gate (silencing work the engine is doing now would hide progress), only a retired identity is history.
+- Tests in the module that owns the boolean (`tests/test_ui_folder_busy_gate.py` 5 -> 8 cases): live shape frees the
+  gate; current identity still holds it; no-knowledge record keeps the busy reading. Suite 338 OK `Ran 338 tests
+  in 25.826s` exit 0 zero failures/skips (335 -> 338). Files: `sculptr/bridge.py`, `sculptr/ui_helpers.py`,
+  `tests/test_ui_folder_busy_gate.py`. Live re-read after: `gate_says_busy: false`, `in_progress_jobs: []`,
+  `busy_transfers: []` -> Change Folder usable, hint slot empty.
+
+
+## 2026-11-23 03:45 -- T-048s ten-area coverage map written into HANDOFF; live regression check of the identity stamp
+
+- REGRESSION EVIDENCE FOR T-048r (no new defect, recorded as proof): with the stamped `superseded` records the live store
+  still reads -- model rows hunyuan `installed`/"Installed", runner `installed`/"Runner artifacts verified against their
+  pins", `contradictions: {}`; Runner card `Installed` + `Runner version runner-1-2026-11 · 12 pinned artifacts verified ·
+  5.14 GB` + `2 of 2 workers healthy` + bar 1.0 + Repair/Update/Uninstall, units `['box','row','row','row','row','progress','actions']`,
+  reading the CURRENT runner id `t-cd8d884f0db763d54b2187018255b390`. The stamp names retired records; it changes no card.
+- COVERAGE MAP (the report item "meaningful tests for the ten listed areas") now lives in HANDOFF under Verified with
+  evidence: ten numbered groups of NAMED cases + the UI one-card/geometry group + the state-vs-presentation group,
+  generated by `unsloth-tmp/coverage_map.py` (AST walk of the cited modules). Rule learned: a coverage claim must cite
+  case NAMES, because per-group counts overlap modules and can double-count -- counts alone were not enough to be honest.
+  Every cited name was grep-checked against the modules; the one invented-looking name
+  (`test_a_second_holder_is_rejected_and_named`) was corrected to the real `test_second_holder_is_rejected_and_named`.
+- Suite unchanged this round (docs-only): `Ran 338 tests in 25.826s` `OK` exit 0, zero failures/skips. Files: `.handoff/HANDOFF.md`.
+
+
+## 2026-11-23 03:57 -- T-048s poll cost measured (no defect); T-048t live one-card count + header stutter fixed
+
+- POLL COST (measured, no change): with no engine session the bridge answers `_empty_snapshot()` and the 200 archived
+  job states are never read per poll (warm median 0.1 ms). With a session and a 200-state archive (synthetic store):
+  cold 926.6 ms, warm median 7.1 ms / worst 7.4 ms vs the 500 ms poll budget = 1.4%. Rule learned: do NOT bound
+  `_read_archive()` on a cost reason -- the read is linear-cheap at real sizes and the settled-record rule reads archived
+  rows of the CURRENT identity; bounding history would endanger that rule. Probes: `probe_poll_cost.py`, `probe_poll_cost_session.py`.
+- ONE-CARD GEOMETRY PROVEN ON THE REAL STORE (`probe_live_tab_boxes.py`, real drawers + harness recorder + real bridge
+  snapshot): folder 0 boxes/27 units, models **5 boxes**/71 units, license 0/5. 5 = four catalog models (Hunyuan 8.03 GB,
+  Hunyuan More Views 5.36 GB, Hi3D for Enhance Detail 6.50 GB, Enhance Texture 6.89 GB) + exactly one Runner card
+  (`Installed`, `Runner version runner-1-2026-11 · 12 pinned artifacts verified · 5.14 GB`, `2 of 2 workers healthy`);
+  operators 8x `sculptr.model_action` + 3x `sculptr.runtime_action`. No Downloads collection, no per-job box.
+- DEFECT + FIX (presentation only): installed model cards printed `Installed: Installed`. Root cause
+  `ui_helpers.status_label` joined the engine's own message onto the state word. Fix compares the detail against the BARE
+  state word, not the decorated label: `Installed: Installed` -> `Installed`; `Downloading (50%): downloading` ->
+  `Downloading (50%)`; a detail that adds information still joins (`Paused — resume when ready: Paused by the user at the download`).
+  New module `tests/test_ui_state_words.py` (3 cases). Suite `Ran 341 tests in 25.921s` `OK` exit 0 (338 -> 341), zero failures/skips.
+  Files: sculptr/ui_helpers.py, tests/test_ui_state_words.py.
+
+
+## 2026-11-23 04:07 -- T-048u controls read off real journals (no defect found; new pinned module)
+
+- REAL PATH PROVEN, not fixture: journals (journal API, synthetic store) -> `BridgeClient._empty_snapshot()` -> real `SCULPTR_PT_models`
+  drawer (harness recorder). Per state: paused card = Resume + Check + Discard, NO Pause offered; failed card = Retry (model action) + Check +
+  Discard; active record of a DEAD engine = Cancel + Pause + Check + Discard and the folder gate stays BUSY; not-downloaded = Download + Check.
+  Headline word for paused: `Paused — resume when ready: Paused by the probe` (joined once). Geometry constant in every frame: **5 boxes / 5 actions rows / 5 progress rows**
+  (four catalog models + exactly one Runner card). Probes: `probe_paused_journal_live.py` (+ `paused_journal_live.json`).
+- NEW MODULE `tests/test_ui_controls_from_journals.py` (3 cases) pins that contract at the journal level: Resume-and-never-Pause for paused,
+  Cancel-and-Pause-and-folder-held for an active record of a dead engine, Retry-and-folder-free for failed, each with the 5/5/5 geometry.
+  Suite `Ran 344 tests in 26.343s` `OK` exit 0 zero failures/skips (341 -> 344). No source file changed -- the probes found no defect on that path.
+  Rule kept: pause/resume/retry is proven from the DURABLE record, which is what a restart actually has.
+
+
+## 2026-11-23 04:20 -- T-048v Runner card ignored the durable paused transfer and offered a fresh install (fixed)
+
+- DEFECT + ROOT CAUSE (`probe_runner_journal_live.py`, synthetic store, runner channel journals, state `paused`, no engine, no job row): record
+  CURRENT (`current_ids.runner = t-cd8d884f...`) and `transfer_states.runner = "paused"`, but the card read `Not Downloaded` + one
+  `sculptr.runtime_action` = fresh `Download & Install Runner`. `_runner_view` derived the transaction ONLY from job rows; a dead session
+  plus a scene reload leaves none. The model cards read the durable transfer record; the Runner card did not. Fails "a resumed/repaired job
+  must not restart from zero" purely on disk -> card.
+- FIX (state before presentation): new `_runner_record_job()` in ui.py reads the CURRENT runner record and, only while the state is still
+  active/resumable, derives the card's transaction -- status, engine message/phase/error_code, transfer identity, and bytes from the record's
+  file OFFSETS (`completed_bytes = sum(offsets)`, `total_bytes = sum(sizes)`). `_runner_view`: `job = _runner_job(settings) or _runner_record_job()`.
+  Settled/failed records return {} so installed/disk branches still answer. Key-name lesson: `transfer_progress` reads
+  `completed_bytes`/`total_bytes`, NOT `bytes_done`/`bytes_total` -- first draft left the bar empty.
+- PROOF: paused journal now draws `Paused — resume when ready: Paused mid-artifact by the probe` + TWO presses (Resume + Retry), geometry 5/5/5.
+  Live installed store unchanged: `Installed · Runner version runner-1-2026-11 · 12 pinned artifacts verified · 5.14 GB · 2 of 2 workers healthy`,
+  bar 1.0, units `box,row,row,row,row,progress,actions`; model rows installed/installed `contradictions: {}`; gate false / [] / [].
+- TESTS: 2 new cases `DurableRecordTruth` in `tests/test_ui_installed_truth.py` (module 10 OK `Ran 10 tests in 0.048s`; suite 346 OK exit 0, 344 -> 346).
+  Honest-pin lesson recorded: Retry legitimately reopens the same intent with action `install`, so the absence claim must be about the press TEXT
+  (`Download & Install Runner`), not the action word. Files: sculptr/ui.py, tests/test_ui_installed_truth.py.
+
+
+## 2026-11-23 04:35 -- T-048w a dead engine's `retrying` runner record offered a Cancel that could name no job (fixed)
+
+- DEFECT + CAUSE (`probe_runner_retrying_card.py`, synthetic store, runner journals, record `retrying` + `resume_stalled`, no engine, no job row):
+  presses were `Cancel` with an EMPTY job_id + `Details`. A Cancel names a job; with no job row nothing can be named, so the reader had a
+  control that cannot act and no way back. The card reached the in-flight branch because T-048v's `_runner_record_job()` now supplies a
+  `retrying` status, which sits in `IN_PROGRESS_STATUSES`.
+- FIX (one flag): `_runner_view` splits the source of truth -- `job = _runner_job(settings)`; `record_only = not job`; `job = job or _runner_record_job()`;
+  the in-flight branch applies the interrupted press set when `status not in IN_PROGRESS_STATUSES or record_only` -> presses `Resume` + `Retry`
+  (both reopen the same intent journal, committed bytes stay). Same dead-engine rule the bridge uses when it clears `_pending`.
+- PROOF: same journals now press `Resume` + `Retry`, no Cancel; headline/artifact (`Artifact 1 of 12 · uv package manager 0.13.9`)/detail/reason
+  and the 0 B / 5.14 GB bar unchanged. Live installed store untouched: `Installed · Runner version runner-1-2026-11 · 12 pinned artifacts verified ·
+  5.14 GB · 2 of 2 workers healthy`, bar 1.0, presses `Repair, Update, Uninstall`, units `box,row,row,row,row,progress,actions`; tab 5 boxes / 71
+  units; model rows installed/installed, `contradictions: {}`.
+- TEST: 1 new `DurableRecordTruth` case (press texts exactly Resume/Retry, no Cancel, bar 0.25 = only the record's 1.25 GB of 5 GB offset).
+  Module 11 OK `Ran 11 tests in 0.048s`; suite `Ran 347 tests in 24.749s` OK exit 0 zero failures/skips (346 -> 347). Files: sculptr/ui.py,
+  tests/test_ui_installed_truth.py.
+
+
+## 2026-11-23 04:47 -- T-048x resumed runner install keeps its offsets; existing engine case strengthened
+
+- PINNED IN `Routing.test_a_second_engine_resumes_the_same_runner_transfer` (after two sweeps, interrupted install had committed 1_000 + 2_000):
+  the durable record still credits the offsets (`sum(offsets) >= 3_000` -- the second engine does not restart the transaction from zero),
+  and the resumed command's payload keys are exactly `{"profiles"}` -- provisioning asks for the worker set, never a fresh byte payload.
+  Existing pins kept (same transfer_id, `runtime_install`, different job_id). Assertions only ADDED; nothing weakened or deleted.
+- HONEST CORRECTION: first draft asserted `payload` absent and failed -- `'payload' unexpectedly found in {... 'payload':
+  {'profiles': ['hunyuan','hi3d']}, 'resumed_from': 'paused'}`. Not a defect: the runner channel legitimately names the workers it
+  provisions (the model channel carries no payload at all). The honest pin is the payload's KEY SET (`{"profiles"}` only). Claim fixed, not code.
+- VERIFICATION: module 11 OK `Ran 11 tests in 1.076s`; suite `Ran 347 tests in 26.073s` OK exit 0 zero failures/skips (count unchanged --
+  an existing case grew its assertions). Files: tests/test_engine_runner_resume.py + handoff. No source file changed this round.
+
+
+## 2026-11-23 04:42 -- T-048y disk audit refreshed on the live store; ownership proven invariant under engine liveness
+
+- PROBE `unsloth-tmp/probe_disk_refresh.py` (`scan` + `merged_records` + `bridge._volume_bytes`, pure read, nothing removed). First draft passed NO
+  records and printed `foreign 13,382,832,696` -- the DOCUMENTED conservative mode (no journals => unnamed finals land in `foreign`), not a defect;
+  probe fixed (records passed), code untouched.
+- LIVE (same under `engine_alive=True`/`False`): total 56,568,386,632; deduped 56,454,731,519; SculptR-owned 56,454,731,519; foreign 0; shared
+  113,655,113 B / 276 paths; counts model_weights 56, runner_environments 41,011, runner_artifacts 12, package_cache 34,396, staged_payloads 7,
+  extracted_staging 5,022, abandoned/resumable 0, journals 216, logs 3, outputs 2, control_state 23; volume total 1,022,607,298,560, free
+  195,491,110,912. Drift vs last report: tree +615 B (journals/logs only), volume free -220,446,720 B (other apps, not SculptR). Automatic plan
+  0 files (startup cleanup idempotent); manual plan 38,768 files / 13,659,954,982 B unchanged, NOT applied (user's click).
+- NEW TEST `StorageAccounting.test_the_ownership_line_does_not_move_with_the_engines_liveness`: temp store, two CATALOG models (installed + paused)
+  with real nested pinned files (`target_prefix` / `files[].path` spelling); `scan` over `merged_records(engine_alive=True)` and `False` must agree
+  on `sculptr_bytes`, `foreign_bytes`, and every category's bytes -- a state a dead engine reconciles differently cannot re-attribute bytes, so the
+  panel's storage line cannot change because the engine went away.
+- VERIFICATION: module 25 OK `Ran 25 tests in 0.739s`; suite 347 -> 348 OK `Ran 348 tests in 25.904s` exit 0. Files: tests/test_download_architecture_recovery.py,
+  unsloth-tmp/probe_disk_refresh.py + handoff. No add-on source changed this round.
+
+
+## 2026-11-23 04:47 -- T-048z compactness proven over a full state walk (vertical signature invariant)
+
+- NEW CASE `tests/test_ui_controls_from_journals.py` `JournalDrivenControls.test_no_status_transition_adds_a_vertical_block_to_any_card`:
+  baseline frame = a synthetic models root with NO journals (every model Not Downloaded + one Runner card); then `hunyuan` driven through
+  queued, active, retrying, waiting, verifying, paused, installed, failed (+ discarded checked by counts and vertical signature). Each frame's
+  VERTICAL signature (harness `_vertical`: box, row, actions row, progress bar) must equal the baseline's. Controls/columns may change width
+  inside one row; height may not change.
+- PITFALL RECORDED: first draft compared the WHOLE unit sequence and failed (`First differing element 14: 'column' != 'box'`) -- a state change
+  legitimately adds a horizontal `actions.column()` for Pause in the same actions row. Not a reflow. Honest claim = the vertical signature;
+  claim fixed before touching any code.
+- VERIFICATION: module 4 OK `Ran 4 tests in 0.312s`; suite 348 -> 349 OK `Ran 349 tests in 26.443s` exit 0 zero failures/skips. Files:
+  tests/test_ui_controls_from_journals.py + handoff. No add-on source changed, so live UI readings from prior rounds still hold.
+
+
+## 2026-11-23 04:52 -- T-049a a cleanup that had nothing to free read "0 B freed" (fixed) + whole/empty tenses pinned
+
+- DEFECT: empty apply printed `Last cleanup: applied, <date>, 0 B freed` -- claims work that never existed and reads as a disk change. Engine side
+  verified honest first: `daemon._storage_cleanup` apply writes phase `applied`, `completed_bytes = removed`, `total_bytes = planned`;
+  `daemon._startup_storage_cleanup` writes NO job row (log only), so the live row stays the user's preview.
+- FIX (`ui._cleanup_report`, applied chain): planned & removed>=planned => `X freed`; planned => `removed of planned freed`; removed => `X freed`;
+  neither => `nothing to reclaim`.
+- PITFALL: first draft put `elif phase == "applied" and ...` AFTER the preview elif -- unreachable, because the `if phase == "applied":` block
+  already owns that phase; the case failed `False is not true : a cleanup with nothing to free stated bytes instead of its own fact`. Branch moved
+  inside the applied chain; claim unchanged.
+- TEST (`tests/test_ui_card_geometry.py` `_EngineBlock.test_a_cleanup_that_freed_everything_and_one_that_had_nothing_say_their_own_words`): whole
+  apply (removed == planned == 13,659,954,982) => `12.7 GB freed`, never `of ... freed`; empty apply => `nothing to reclaim`, never `0 B freed`;
+  both frames keep the idle vertical signature and stay labelled `Last cleanup:`.
+- LIVE AFTER CHANGE: cleanup row unchanged `Last cleanup: preview, 2026-11-23 01:30, 12.7 GB reclaimable`; tabs folder 0/27, models 5 boxes/71
+  units, license 0/5; Blender batch `classes: 31 panels_in_ui: 8 failures: 0`.
+- VERIFICATION: module 8 OK `Ran 8 tests in 0.031s`; suite 349 -> 350 OK `Ran 350 tests in 26.136s` exit 0. Files: sculptr/ui.py, tests/test_ui_card_geometry.py.
+
+
+## 2026-11-23 04:58 -- T-049b cleanup-slot selection made type-safe (numbers order by value, text after)
+
+- EVIDENCE FIRST: `probe_updated_at_shapes.py` => all 200 live job rows carry `updated_at` as FLOAT epoch; `probe_cleanup_slot_order.py` => exactly ONE
+  `storage_cleanup` row (`live-preview-1.json`, preview, total_bytes 13,659,954,982, updated_at 1795390253.8236492). No live row mis-orders today.
+  Fragility is in the selection itself: loop compared `str(updated_at)` lexically; `_cleanup_stamp` already has a non-numeric fallback, so the
+  reader knows stamps can come back as text. Lexically `"9876543210"` sorts AFTER `"1795390400.5"` => an older cleanup answers for a newer one.
+- FIX (`ui._cleanup_report` selection): key = `(1, float(when), "")` when numeric, else `(0, 0.0, str(when))`; numbers order by VALUE, text after and
+  lexically among itself; raw value kept in `stamp_value` for `_cleanup_stamp`. No behaviour change for the live all-float shape (re-probed).
+- TEST (`tests/test_ui_card_geometry.py` `_EngineBlock.test_the_slot_names_the_newest_cleanup_even_when_the_stamps_differ_in_type`): older preview float
+  1_795_390_400.5 + NEWER apply epoch as TEXT "1795390500" => must print `Last cleanup: applied` with `12.7 GB freed`, never `reclaimable`, vertical
+  signature unchanged. Lexical compare would have picked the older preview.
+- LIVE AFTER CHANGE: cleanup row unchanged `Last cleanup: preview, 2026-11-23 01:30, 12.7 GB reclaimable`; tabs folder 0/27, models 5/71, license 0/5;
+  Blender batch `classes: 31 panels_in_ui: 8 failures: 0`.
+- VERIFICATION: module 9 OK `Ran 9 tests in 0.034s`; suite 350 -> 351 OK `Ran 351 tests in 26.417s` exit 0. Files: sculptr/ui.py,
+  tests/test_ui_card_geometry.py.
+
+
+## 2026-11-23 05:03 -- T-049c cleanup concurrency gate proven; live_transfer_ids honours both id spellings
+
+- GAP FOUND BY GREP (zero pins for `live_transfer_ids` / `provisioning_running` anywhere) -- the concurrency guard rails the objective demands
+  ("verify no live process owns a file") were untested.
+- DEFECT WHILE PINNING: `plan_cleanup(live_transfer_ids=...)` is documented as transfer ids, but `_blocked_stores` addresses stores by MODEL id
+  (`RUNNER_MODEL_ID in live_transfer_ids`, `model_id in live_transfer_ids`). A caller holding a job -- which knows the transfer id -- would leave
+  its own store open for removal. Grep proved no production caller passes it today => API-honesty defect, not a live mis-removal.
+- FIX (`sculptr/engine/storage.py` `plan_cleanup`): `live` extended with the model ids of records whose `transfer_id` is in `live` (mapping from the
+  records themselves, no guessing; an id matching nothing blocks nothing). Docstring states both spellings accepted.
+- TEST (`tests/test_download_architecture_recovery.py` `IdentityRules.test_an_install_in_flight_blocks_its_store_even_when_the_record_reads_finished`):
+  runner store, old abandoned part 2048 B, record already reads `failed` (inactive => normally reclaimable). No gate: 1 file / 2048 B.
+  `provisioning_running=True`: 0 files, part still on disk. `live_transfer_ids={transfer_id(RUNNER_MODEL_ID, entries)}`: 0 files, part still on disk.
+- LIVE AFTER STORAGE CHANGE (pure read): total 56,568,386,632; deduped 56,454,731,519; sculptr 56,454,731,519; foreign 0; shared 113,655,113 B / 276
+  paths; automatic plan 0 files (idempotent); manual 38,768 files / 13,659,954,982 B NOT applied; volume free 195,413,954,560. Blender `classes: 31
+  panels_in_ui: 8 failures: 0`.
+- VERIFICATION: module 26 OK `Ran 26 tests in 0.775s`; suite 351 -> 352 OK `Ran 352 tests in 26.360s` exit 0. Files: sculptr/engine/storage.py,
+  tests/test_download_architecture_recovery.py.
+
+
+## 2026-11-23 15:02 -- T-050a Runner-card icon aborted the Models tab in the human's Blender session; fixed + pinned
+
+- HUMAN EVIDENCE (authoritative): `TypeError: UILayout.operator(): error with keyword argument "icon" - enum "WRENCH" not found in (...)` at ui.py:853
+  inside `_draw_runner_card`, from ui.py:1250 in the Models panel `draw`. Traceback line numbers match the repository's ui.py exactly => the running
+  copy is the repository build; the defect is real, not a stale copy.
+- ROOT CAUSE: Repair's press handed Blender `WRENCH`, a glyph this build's icon enum does not name (the printed enum has 900 names, none a wrench).
+  `operator()` raises inside `draw()`; a raise anywhere in a panel's draw aborts that panel => Models tab stopped drawing after the Runner card,
+  nothing on screen. Presentation concern only: no state, job, or download involved.
+- FIX (`sculptr/ui.py` installed-runner presses): Repair -> `TOOL_SETTINGS` (in this build's enum); Update keeps `FILE_REFRESH`, Uninstall keeps
+  `TRASH`. Whole-UI audit (every `icon=` keyword constant in ui.py/ui_helpers.py/properties.py + press-tuple 3rd slot + `STATE_ICONS` values) found
+  WRENCH as the ONLY unaccepted name; other 22 glyphs draw.
+- TEST (1 new, `tests/test_ui_transfer_controls.py` `test_the_drawn_icons_are_names_this_blender_accepts`): AST-collects every icon slot the UI hands
+  Blender and asserts none outside `ICON_NAMES_ACCEPTED` (the glyphs verified accepted in Blender 5.2.3 hash e13b728c6880); pins no UI module asks
+  for the rejected glyph again. Honest limitation: accepted set = the add-on's own glyphs, not Blender's whole 900-name enum.
+- FIRST-DRAFT FAILURE: my own comment in ui.py spelled the rejected name, so the anti-pin matched; comment reworded, the membership check passed on
+  the first run.
+- VERIFICATION: module 5 OK `Ran 5 tests in 0.097s`; suite 352 -> 353 OK `Ran 353 tests in 26.875s` exit 0 zero failures/skips. Files: sculptr/ui.py,
+  tests/test_ui_transfer_controls.py.
+- INSTALL STATE: `...\5.2\extensions\user_default\sculptr` now equals the repository on 21 of 22 .py files; `ui.py` still holds the pre-fix digest
+  (installed `c0a464fe...`, repository `6841c097...`) => they must copy the repository over the extension folder before re-testing, or the GUI keeps
+  crashing. Sync touches no weights/runner envs/download data (models live under `...\5.2\datafiles\sculptr\models`).
+
+## 2026-11-23 e7k2 (targeted regression repair, Phase 1)
+
+- DECISION: the accepted icon set comes from Blender's OWN parse error, never an assumed list: `icon="ZZ_NOT_AN_ICON_ZZ"` on any UILayout op
+  raises a TypeError that prints the whole RNA enum (1033 names) before any lookup. WHY: the previous pinned set was the add-on's own glyphs
+  (900-name enum unknown), so the guard could not name what Blender rejects. `WRENCH` is NOT in that enum; it is already absent from the repo,
+  so the crashed GUI session held a pre-fix module in memory (deployed copy 22/22 hash-equal, mtimes 11/23 15:29:40).
+- NEVER DO: probe with an ACCEPTED icon in `blender -b` (`popup_menu`/piemenu) -> Blender crashes (`lib.icons | ERROR no icon for icon ID: 62`,
+  `EXCEPTION_ACCESS_VIOLATION`, `%TEMP%\blender.crash.txt`). Only ever probe with an invalid name.
+- DECISION: busy gate has ONE authority -- `BridgeClient._blocking_work()` -- honoring `superseded` and `_reconciled_state` plus engine liveness.
+  WHY: two authorities disagreed (`ui_helpers.has_active_jobs` honest vs `bridge.has_busy_work` testing only "state string resumable"), and the live
+  store's only resumable record was a RETIRED runner identity (`retrying`, superseded, `is_current_identity: false`), so Change Folder was held by
+  history while nothing was running. A genuinely active operation still holds the gate and now says who it is.
+- DECISION: `ui.py` presentation guard (`_row_label`/`_row_operator` + `_PRESENTATION_GAPS`): a rejected attribute retries the same row WITHOUT the
+  attribute, records one sentence per (kind, value) once, and the Root panel's always-drawn error row shows the first gap. WHY: one invalid
+  presentation attribute made the whole Runner card unusable (exception out of the draw function) and hid the reason.
+- DECISION (root cause of TWO reported defects at once): `sculptr/engine/system.py:49` called bare `_merged_transfer_records`, a NameError swallowed
+  by `except (OSError, ValueError)` and propagated out of `sample()`, which ended the sampler thread silently -> every reading `N/A` AND the store
+  "not measured yet". WHY proven: old sessions hold real `resources.json` values (cpu 6.4/10.0/14.9, vram 14751367168/17179869184) pre-refactor, and
+  the probe reproduced `NameError: name '_merged_transfer_records' is not defined`.
+- DECISION: storage interval is adaptive `max(30, min(600, walk_seconds * 8))` with `invalidate_storage()` after cleanup apply / model install /
+  transfer finish / startup cleanup. WHY measured: the live store walk costs 18.02 s (56,454,749,256 B, ~124k files, `sculptr_bytes == deduped_bytes`,
+  `foreign_bytes 0`, `shared_bytes 113655113` / 276 shared paths) => interval 144 s; a per-draw walk would freeze the panel.
+- REAL GUI LIMIT: windowed Blender draw is not observable automatically -- wrapped panel `draw` after `register_class` records nothing (Blender keeps
+  the reference from registration), pre-registration wrapping + `area.tag_redraw()` + `bpy.app.timers` audit still 0 units, and `popup_menu` blocks
+  waiting for a click. Therefore visual layout is MANUALLY UNVERIFIED; the icon crash class is closed by enum validation instead.
+- `bpy.ops` attribute lookup returns a lazy stub for ANY name: "does this operator exist" probes are meaningless.
+- VERIFICATION: suite `Ran 371 tests in 36.263s OK` (baseline 353; +3 enum, +3 presentation guard, +9 sampler truth, +4 gate identity, +1 hint length).
+  No assertion removed or weakened; two tests re-pinned from a removed literal to the new generated wording.
+- GRAPHIFY: `graphify update .` -> 2106 nodes / 5655 edges / 95 communities (was ~1902 / 5184 / 86).
+
+
+
+## 2026-11-23 (session 2026-11-23-e7k2, Phase 2 -- shutdown freeze + UI presentation)
+
+- SHUTDOWN FREEZE CAUSE (measured, not guessed): `sculptr/__init__.unregister()` calls `bridge.stop()` on Blender's MAIN
+  thread -> `_retire` -> `_request_shutdown` `process.wait(timeout=SHUTDOWN_GRACE_SECONDS)` = 10 s; the engine's own drain
+  budget (`EngineDaemon.shutdown_grace`, same env) is ALSO 10 s, so the client always times out before the engine finishes.
+  Live proof: `15:29:31.345 shutdown_grace_exceeded reason=bridge_stop grace=10.000` + `engine_unkillable` escalation
+  (terminate + wait 2 + kill + wait 2) => up to ~14 s of frozen UI beside an engine the panel still called alive.
+  WHY the fix is a handshake, not a warning: the shutdown request states the budget it can pay (`grace` in the command,
+  typed by `protocol.validate_command` as 0 < grace <= 30), the engine settles inside the SMALLER of the two, the client
+  waits `grace + 2.0`. Constants now: SHUTDOWN_REQUEST_GRACE_SECONDS=4.0, DISABLE_SHUTDOWN_GRACE_SECONDS=1.5,
+  BRIDGE_SHUTDOWN_WAIT_SECONDS=6.0, SHUTDOWN_GRACE_SECONDS stays the 10 s ceiling.
+- MEASURED: temp-session engine with a worker that refuses to settle returned in **1.53 s** against a handed 1.5 s budget
+  (10.03 s at the old equal budget); `workers_abandoned ... grace=1.500` named it, `engine-exit.json` written, `engine_lock_held`
+  warning logged. Probe: `unsloth-tmp/probe_shutdown.py`, output `unsloth-tmp/shutdown.txt`.
+- STOP ENGINE action: `SCULPTR_OT_stop_engine` (`sculptr.stop_engine`) exists so shutdown is a user-visible choice, states
+  status BEFORE the bounded teardown, and re-checks `engine_alive` to report the outcome truthfully; panel button icon `QUIT`
+  (validated against Blender 5.2's RNA enum -- `STOP` does NOT exist there, `EVENT_MEDIASTOP` does).
+- PRESENTATION: duplicate `Engine running (pid 3428)` came from `operators.py:162 set_engine_notice`, deduped at the draw
+  site (`_restated_notice`) so the source keeps its meaning. Blender elides an overflowing label in the MIDDLE, so `card_line`
+  cuts at 70 chars with `...` and `job_detail_line` keeps whole parts most-actionable-first (cause before stage) -- a naive
+  tail cut destroyed the instruction (`Sta...`), which is why the parts are kept intact. Failed job rows add `Details`
+  (`sculptr.open_diagnostics`, `FILE_FOLDER`) IN THE SAME ROW: geometry preserved, full diagnostics reachable.
+  Blank rows (`NOTICE_SLOT`/`BLANK_SLOT`) stay deliberate fixed slots -- an empty slot is not a clipped message.
+- REAL BLENDER 5.2 AUDIT: `blender -b -P unsloth-tmp/probe_phase2_blender.py` -> all classes (properties/operators/panels incl.
+  stop_engine) register with no exception; `sculptr.unregister()` = 0.0001 s with no engine attached. `bpy.classnames` lists only
+  RNA classes (empty for add-on panels -- no claim). `popup_menu` blocks on a click and a wrapped panel `draw` records 0 units,
+  so row geometry stays MANUALLY UNVERIFIED; closed instead by the RNA-enum icon test + bounded-string tests.
+- `ICON_NAMES_ACCEPTED` in `tests/test_ui_transfer_controls.py` gained `QUIT` (Stop Engine glyph); the authoritative accepted
+  set is harvested from Blender's own parse-error enum (1033 names) in `tests/test_ui_icons_blender_enum.py`.
+- VERIFICATION: suite `Ran 382 tests in 39.093s OK` (353 baseline + 20 Phase 1 + 5 error-row + 4 shutdown-handshake).
+  No assertion removed or weakened; the pinned-icon list only gained a name.
+
+- BRIDGE ESCALATION GUARD (real defect, found while measuring): `process.kill()` in `_request_shutdown` was unguarded, so the
+  OSError it raises for a child `terminate` already stopped escaped `_retire` and skipped `_remove_session` -- leaving the
+  session directory and its dead installer lock plus unarchived job states (the live residue `lock_pid: 3428 / lock_probe: exited`).
+  Guarded now: `engine_already_gone` / `escalation_failed` logged, teardown always finishes. Pinned by case 5 of `tests/test_shutdown_bounded.py`.
+- PROBE ARTIFACT: the real-Blender unregister probe reported the session still present because `start_runtime_poll()` was registered
+  and re-created the session dirs; the Python trace probe shows `_remove_session` called and the session gone. Do not read the Blender
+  probe's `session_removed: false` as a defect.
+
+- 2026-11-25 T-061: the installed extension was running an OLDER build than the repo (5 files differ:
+  bridge.py, engine/daemon.py, engine/storage.py, engine/system.py, ui_helpers.py). WHY: earlier "fixed"
+  claims were measured against repo code while Blender loaded the deployed copy; a live probe of the
+  deployed copy showed the old bridge sent `storage_cleanup` values flat (tier/decision silently
+  defaulted to automatic/preview) and had no `resources_age`/`resources_reason`, no shutdown-ack return
+  value, no control-directory prune guard. DECISION: re-sync repo -> installed (23 files hash-equal,
+  `__pycache__` cleared) before every live measurement, and never treat "tests pass" as evidence for a
+  GUI claim.
+- 2026-11-25 T-061: telemetry split into two documents - `session/resources.json` (four metrics, about
+  once a second) and `session/storage.json` (store measurement, written only when `(scanned_at, status)`
+  changes), sampler threads started BEFORE the engine's startup work. WHY: live store showed the first
+  `resources.json` 36-40 s after `engine_started` because `sample()` embedded the ~124k-file walk
+  (18-38 s) and `_start_sampler()` sat behind `_startup_storage_cleanup()`. Verified live after the fix:
+  first reading 0-5 s after start, ages 0.0-1.1 s.
+- 2026-11-25 T-061: storage cleanup may never prune a `.sculptr` control directory while the runtime
+  owns it. WHY: live log recorded `storage_cleanup_directory_removed ... .sculptr/session/<id>/states`
+  three times (2026-11-23 14:55, 15:30, 21:52); each time the shutdown acknowledgement raised, `Stop
+  Engine` timed out at the equal 10 s deadline and the child was terminated with no exit record and no
+  paused journals - one event explains both the cleanup errors and the inconsistent Stop behaviour.
+  Emptiness is not authority to remove a directory the runtime writes into.
+
+## 2026-11-25 (session 2026-11-25-b4k7)
+
+- Decision: default automatic background-removal model = feyninc/FeyNobg (BiRefNet arch). Verified on paper via HF API: pinned commit sha c1fd67fbefe3efeb78fe2a003270fb5350a0bb1c, safetensors, 262,809,058 F32 params, usedStorage 1,051,353,168 B (~1.05 GB), files config.json+model.safetensors+preprocessor_config.json. License apache-2.0 for BOTH model and nobg library (nobg 0.3.2, wheel 78.2 kB, SPDX Apache-2.0). Deps: Python>=3.10, torch>=2.0, torchvision>=0.15 (deliberately NOT bundled by nobg -- pick the hardware wheel), plus loadimg + huggingface_hub. Official flow model.process(path)->PIL RGBA at ORIGINAL resolution (post_process_alpha_matting target_sizes=dims), return_type='alpha' for raw matte, batch_size default 1 keeps peak memory flat. WHY this over BEN2/BiRefNet-raw: general-purpose matting incl. fine edges, Apache-2.0 code+weights, documented local alpha workflow. BEN2 only if FeyNoBg proven incompatible -- NOT proven here (see next entry), so no silent substitution. BRIA RMBG-2.0 NOT used (commercial license).
+- Environment limit (GATE B runtime UNVERIFIED): this sandbox blocks DNS/network for in-sandbox probes and the runner is NOT provisioned/healthy (memory: scikit-image + spconv blockers). So FeyNoBg install + CUDA inference + VRAM/latency measurement could NOT be run here. Reported as a concrete failure, NOT a reason to switch to BEN2 (incompatibility unproven). The GPU inference/one-time download is a real-GUI/provisioned-runner acceptance step.
+
+## 2026-11-25 (session 2026-11-25-b4k7) -- background removal architecture
+
+- Decision: background removal is a SEPARATE isolated worker (engine/segmenter_runner.py) launched by EngineDaemon._preprocess_views in the SAME provisioned runner environment, NOT in Blender's Python and NOT in the geometry worker. WHY: the pinned nobg+torchvision+loadimg+huggingface_hub deps must not clash with the geometry env, and the segmenter process EXITS so torch/nobg GPU memory is reclaimed BEFORE the Hunyuan/Hi3D worker starts (the two models never sit on the 16 GB RTX 3080 Laptop card together). Serial, one view at a time (nobg batch_size 1 keeps peak flat).
+- Decision: segmentation.py (orchestration) vs segmenter_runner.py (pure inference adapter) are separate halves. prepare_views(inputs, workspace, segmenter, auto_remove, force_reprocess, progress) implements the decision table with an INJECTED segmenter(path)->PIL RGBA, so the pure adapter is swappable (FeyNoBg default; BEN2/BiRefNet later) without touching orchestration. The lazy closure in segmenter_runner loads the checkpoint on FIRST removal call only, so a job whose views are all already-transparent never loads the model.
+- Decision: ALPHA_TRANSPARENT_THRESHOLD=128, ALPHA_OPAQUE_MAX_FRACTION=1e-4, MASK_MIN_KEEP_FRACTION=0.01, MASK_MAX_KEEP_FRACTION=0.99 documented as tunable policy constants in segmentation.py. A channel with all alpha>=threshold is 'opaque' (remove); a channel with transparent_fraction<=1e-4 is 'opaque' (remove); else 'meaningful' (bypass). Empty/near-total mask refused via SegmentResultUnusable BEFORE the backend runs.
+- Decision: job-owned ephemeral cut-outs live under models_dir/.sculptr/cache/jobs/<job_id>/preprocessed/ ONLY; _remove_job_workspace (real method, os.walk topdown=False + os.remove/os.rmdir) deletes only resolved descendants inside that exact root, unlinks escaping dir/file LINKS without following them, logs a failure never raising. _inference wraps substitution+backend in try/finally so the finally fires on success/backend-fail/Cancel. originals + final 3D output + installed weights are OUTSIDE that root so never reached.
+- UNVERIFIED (reported, NOT claimed): real nobg install, CUDA inference, VRAM/latency, and a real image->matte->generation smoke. Sandbox blocks DNS + the runner is not provisioned/healthy (memory: scikit-image + spconv blockers), so the checkpoint download and the GPU worker were NOT run here. The preprocessing/cleanup/substitution/decision logic IS tested hermetically at the production boundary (real prepare_views + real backend._prepare_images + real _inference finally + real _remove_job_workspace; only PIL + checkpoint + subprocess canned).
+- REMAINING: the FeyNobg checkpoint is not yet a catalog/manifest download entry and there is no UI 'Install background model' action; the not-installed message now says 'provision it once with the runner' (no fabricated button) so no non-existent control is promised. Wiring the checkpoint into the existing download manager + a one-time download row is the follow-on slice.
+
+## 2026-11-26 (session 2026-11-26-7fqd, T-063 readiness reconciliation)
+
+- Decision: one readiness authority, `sculptr/readiness.py` at package level (not engine/, not bridge/). WHY: the generation operator (daemon `_inference`), the Blender UI (`ui._generation_prerequisite` off `bridge.snapshot()`), the engine/segmentation path (`_segment_checkpoint_present`) and the runtime all need the SAME answer; a second calculation re-invents the pin-vs-disk rule, and the segmentation pipeline now reuses the authority instead of adding its own.
+- Decision: five concepts kept explicit and separate -- files present != verified installation != healthy runner != generation readiness != historical job/transfer state; job archives and transfer records are HISTORY ONLY and never decide installation. WHY (proven): `bridge._models_from_jobs` let a `generate`/`enhance` job (empty `transfer_id`, statuses from `_TRANSFER_MODEL_STATUS`, which has no `installed` key) overwrite a MODEL row, so a finished generation made installed weights read `completed`/`failed` -> "Install Hunyuan More Views" over verified artifacts.
+- Decision: installation truth = current catalog pin (path + optional sha256 + attested size) verified against disk, marker written after verification. Store-root SHARED documents (LICENSE, README.md, Notice.txt) are `present_shared`/`absent_shared` and never blocking -- the live store proves one root path carrying different bytes per identity (hunyuan LICENSE 17915 vs hunyuan_mv attested 17828, README 3998 vs 4402), so a per-model claim on a shared path is unprovable. `NOTICE` is pinned only by hunyuan_mv -> non-shared -> required.
+- Decision: glob-only catalog includes (`texture` -> `hunyuan3d-paintpbr-v2-1/*`) answer `installed=None` / `stage=unknown_manifest` offline; only then may the UI fall back to the settled record. WHY: claiming "installed because the directory exists" was exactly the forbidden claim; undetermined stays honest and narrows the fallback.
+- Decision: `ModelArtifactsMissing` is a plain `RuntimeError` -- deliberately NOT a `RuntimeSetupError` subclass -- with its own `error_code="model_artifacts_missing"` / `phase="artifacts"` handler placed BEFORE the `RuntimeSetupError` handler. WHY: a missing pinned weight and a missing runner environment are different failures; subclassing would render a missing artifact as a runner problem.
+- Decision: the readiness gate runs BEFORE preprocessing (before `runner_read_state`, before the job directory is made) and before the runner gate. WHY: preprocessing burns GPU and writes job workspaces for a job that can never run, and an unready model must not be blamed on the runner.
+- Gotcha: `DiagnosticsLog.event(kind, *, level, **fields)` reserves the parameter name `kind`, so `self.log.event("segment_autoprovision", job=..., kind="environment")` (engine/daemon.py:2478/2491) raised TypeError and fell into the generic crash handler (`engine_error`) on EVERY segment auto-provision. Field renamed to `what=`.
+- Gotcha: `tests/test_background_removal.py` replaced module-level `daemon.runner_read_state` / `daemon.environment_interpreter` and never restored them, so later tests inherited a store-wide healthy runner and reached real preprocessing (hub calls, hang). Module-level test patches need a `finally` restore.
+- Gotcha: `storage.propose` labels `extracted_staging` at a payload store "staging copy whose pinned original is still on disk" without checking that the original exists. On `hi3d.partial\trellis-normal-v0-1\*` the pinned originals are ABSENT (21 of the 25 files `installs/hi3d.json` attests are gone; the current hi3d pin is only `dinov2-with-registers-large`), so those 181,905,881 B are held as unknown-ownership, not proposed.
+- Measured: store counted-once 71,719,962,847 B vs engine-reported 77,035,424,768 B (uv hardlink cache double count, 276 inode groups / 557 paths / 114,005,261 B); three runner envs all referenced by `runner/state.json` (no obsolete runtime); `runner.partial` 5,319,904,944 B actively resumable; VAE `hunyuan3d-vae-v2-1` is pinned only by `hunyuan` (single-view 2.1, adapter hunyuan3d-2.1) and `hunyuan3d-vae-v2-0` only by `hunyuan_mv` (multiview, adapter hunyuan3d-2) -- both required, neither redundant.
+
+## 2026-11-26 (session 2026-11-26-7fqd, T-064 multiview inference + storage reconciliation)
+
+- Decision: the multiview `image` argument is a per-identity DATA CONTRACT (`image_contract` + `_prepare_images` in engine/sculptr_hunyuan_backend.py), not an exception path. WHY (proven at the pinned adapter f8db6309): 2.0 multiview config.yaml names MVImageProcessorV2, whose __call__(image_dict) iterates image_dict.items() with view2idx {front:0,left:1,back:2,right:3}, while 2.1 single-view names hy3dshape.preprocessors.ImageProcessorV2 which wants the image itself; handing list[PIL] to the former is exactly the recorded 'Image' object has no attribute 'items'. Contract decided by each identity's OWN config.yaml -- never by another Hunyuan version's signature.
+- Decision: _prepare_images returns {tag: PIL.Image} for CONTRACT_VIEW_MAPPING and image-or-list for CONTRACT_SINGLE_IMAGE, with tag identity and ORIGINAL pixel sizes (no resize, crop, mirror) -- the pinned MV processor does the tiling/normalizing itself (size 512) and sorts by view2idx, so any subset of the four tags is legal (conditioner asserts num_views == len(view_idx)).
+- Decision: refuse RGB-without-alpha in _prepare_images instead of silently running rembg. WHY: onnxruntime/rembg is not a carried dependency of the geometry profile, so an implicit background removal there would be an undeclared requirement.
+- Correction (measured): the store gap 77,035,424,768 -> 71,719,962,847 B is ELAPSED TIME, not a hardlink double count. At one timestamp the engine's scan equals an independent os.stat inode walk exactly: naive 71,833,968,108 B / 137,771 paths, deduped + sculptr_bytes 71,719,962,847 B, shared 114,005,261 B / 281 paths (276 groups, 137,490 distinct inodes). Duplication of 114 MB cannot hide 5.32 GB. Churn: 36,791 files / 12,351,264,144 B created after 2026-11-25T19:17:49 (uv archive-v0 rebuilt 20:03-20:16 for the segment cu126/torch-2.8.0 provisioning, 2 hi3d staged wheels 2,509,165,682 B at 21:1x, job outputs) and 17,666,726,065 B of older paths gone; SculptR logged removed=0 reclaimed=0 in every startup scan -> uv pruned its own cache.
+- Correction (measured): the staging tree is models\.sculptr\runner\runner.partial (models-root runner.partial does not exist); its 9 .staged files (5,319,904,944 B) sit at CURRENT pin paths at the pinned length with the final installed -> leftovers of completed installs, NOT active resumable work. All 7 runner transfer records are superseded vs the current 14-path / 8,440,780,243 B manifest (adapters/hi3dgen 20,802,027 vs 41,828,375 B), so t-21256f87 (retrying) and t-bbcf089e (paused) are superseded and unresumable-for-current; no live process owns them (engine/Blender/python not running). Classify as held-unknown.
+- Verified: 14/14 pinned runner artifacts present with pinned length AND sha256 (8,440,780,243 B). 34,090 uv archive-v0 files (10,221,830,466 B) and 5,021 extracted .unpacked files (457,428,112 B) proven removable-safe: single inode owner, no inode shared with any path under runner\envs, each tree traced to its pinned sibling archive. Verified-safe proposal 10,679,258,578 B / 39,111 files; 181,905,881 B (hi3d.partial trellis staging, 10.82 d) HELD because no pinned archive can rebuild it and the current hi3d pin is only dinov2-with-registers-large. Nothing executed.
+- Dead end: hashing to compare the three runner envs' same-name-same-size CUDA payloads is pointless for cleanup -- different torch/CUDA builds, unknown ownership, never proposed.
+
+## 2026-11-26 (session 2026-11-26-k3wq, T-066 real GUI acceptance repair)
+
+- Decision: input thumbnails draw with `UILayout.template_icon(icon_value=pool_entry, scale=2..5)` inside a per-slot `layout.box()`. WHY (probed in real Blender 5.2.3 e13b728c6880): `label(icon_value=)` draws ~16 px and refuses nothing, so the earlier tiles read as tiny marks in empty frames; `bpy.utils.previews.load(..., "IMAGE")` returns 32x32 ONLY; ICON_16..ICON_512 / FILE / POSTER enums REFUSED; a custom non-square `icon_size` is accepted on a FRESH pool entry but needs a decode and PIL is absent in both Blender and system Python. So the visible thumbnail is Blender's own loader thumbnail scaled up -- soft, never invented. NO pixels faked.
+- Decision: one canonical view identity order -- `IMAGE_VIEWS = ((main,front,Front),(left,left,Left),(right,right,Right),(back,back,Back))` in ui_helpers, feeding properties order, tile order, headers, `IMAGE_SLOT_ITEMS`, and the drop destination. WHY: the panel previously said `Front, Left, Back, Right` while the engine consumes front,left,right,back.
+- Decision: drag-and-drop keeps an EXPLICIT destination (`Selected destination: <view>` + one button per view). WHY (probed): `FileHandler.poll_drop(cls, context)` receives no drop coordinates and 5.2 has no `bpy.actions` drag API, so per-tile targeting is impossible; faking it would mislead. A reliable file picker beats misleading drag.
+- Verified: two sequential Check actions on different components keep SEPARATE job identities -- A dffaed35... queued -> checking/verifying files 2/4 -> installed 4/4 with updated_at; B e60de691... queued -> not_downloaded, message `Verification failed · LICENSE`; distinct ids, neither erased the other. The engine never interrupted them (per-model claim + duplicate coalescing); the reported interference was the UI losing ownership.
+- Dead end: the sidebar dock cannot be opened from code on this machine. `ctypes.windll.winpapi` -> AttributeError inside Blender AND in system Python; `ctypes.CDLL('win32'|'win32.dll'|'winpapi')` -> Could not find module. All 12 gdigrab shots measured identical to the pre-repair frame (colourful=124168, largest block 1192x42 at x=606 y=1038, tallest flat left run 1014 px of (24,24,24)). `bpy.ui_layers`/`bpy.ui_extensions` are absent in 5.2, so no rect introspection either. The visual pass belongs to the human running Blender.
+- Verified: 5.2 refuses `--no-addons` and `--foreground` (loaded as file args) and rejects an empty string as an icon enum inside draw(); every label/row must either omit the icon keyword or pass a real name.
+- Suite: `Ran 542 tests in 51.979s OK` = 533 baseline preserved + `tests/test_operation_card_words.py` (9, new Phase-C contract). No test weakened; 10 stale layout pins restated with a CHANGED-WITH-THE-LAYOUT-REPAIR comment each.
+- 2026-11-29 Decision: a `completed` reported by a worker's OWN half must not close the engine job record; only `finalize` does. WHY (live cause): the segmenter runner ends its half with `state.write("completed","preprocess",...)`, `_forward_preprocess_state` forwarded that literal status, and `JobStateWriter.update` sealed the record on it, so every later write — including the one carrying `output` and the inference phases — was dropped. The job archived `status="completed", phase="preprocess"` with NO `output`, the auto-import poll read `recovering`, and `bpy.ops.import_scene.gltf` never ran. Fix is `JobStateWriter._job_status` (a mid-job `completed` for an inference action maps to that action's progress status). Regression: `tests/test_engine_runtime_state_forwarding.py`.
+- 2026-11-29 Verified (Blender 5.2.3 LTS e13b728c6880, headless `-b --python`, GUI closed): the shipped glTF importer is healthy on the GLB a failed import left behind — `bpy.ops.import_scene.gltf` returned `{'FINISHED'}`, logged `glTF import finished in 0.16s`, added EMPTY `world` + MESH `geometry_0` (153,525 vertices, parent `world`), both present in `scene.objects` and in the active `view_layer.objects`, `select_get()` True, hide flags False. 5.2 API facts that bound the import code: no `bpy.version`, no `bpy.blender_version`, no `Scene.nodes`, and NO `scene.render.textures` (`RenderSettings.textures` removed) — whole-scene packing is impossible, so the keep/clean decision reads image nodes still resolving inside the job's transport folder. A truncated GLB fails as `RuntimeError: Error: Bad GLB: file size doesn't match`, which is the sentence the `Import failed` row shows.
+- 2026-11-29 Verified: Clear Cache had nothing slow to delete on this store — `.sculptr/cache` = 4 files / 3,074 bytes (walk 0.000 s). The 16.1 GB is `.sculptr/runner/cache` (`UV_CACHE_DIR`, 57,166 files / 4,938 dirs, walk 0.413 s) and Clear Cache never reaches it, so clearing never forces uv regeneration; `.sculptr/runner` (137,480 files / 52.2 GB) is what the storage walk costs (0.995 s warm, 5.71 s cold). Defect found: a job's workspace lives at `.sculptr/cache/jobs/<id>` INSIDE the cache, so the old blind `shutil.rmtree` could delete a running generation's cut-out views; `system.clear_cache` now spares `protected` subtrees whose session state is non-terminal.
+- 2026-11-29 Verified (headless `-b`): the add-on's classes register programmatically (`bpy.types.Scene.sculptr`, `bpy.ops.sculptr.generate`), but `bpy.context.preferences.addons` has no `sculptr` key in this config, so `properties.get_preferences` KeyErrors in `-b`; only `models_directory` is read, so a harness stand-in is enough. `bpy.addons` is not importable in 5.2 and `preferences.addons.new("sculptr")` refuses (`takes at most 0 arguments`). Also `SculptRSettings.texture_size` is a STRING enum — assigning an int raises `expected a string enum`.
+- 2026-11-29 Verified (Blender 5.2.3): `bpy` has NO `images` collection and no `bpy.util`, so a test cannot build an ImageSaver datablock to write a PNG; hand-written PNG chunks are refused downstream (`cannot identify image file` — the worker's PIL decode). For a generation test input, copy a real encoder-made PNG (the runtime tree holds plenty) — read-only source, write a copy. Also: in `-b` the add-on's `bpy.app.timers` callbacks never fire while a `--python` script runs (main thread stays inside it), so a headless test must call the poll function itself.
+- 2026-11-29 Suite: 579 → `Ran 586 tests in 64.7s OK`. New `tests/test_clear_cache_reporting.py` (4 isolated-fixture tests) found and fixed a real bug in `clear_cache` (leaf directories were never pruned, empty shells stayed under the cache). `tests/test_auto_import_verification.py` rebuilt on the real 5.2 scene shapes (view_layers, select_get, no `render.textures`).
+
+## 2026-11-29 (session 2026-11-29-t071, T-071 progress-style enum)
+
+- Verified (real Blender 5.2.3 LTS e13b728c6880, headless `-b -X --python`): `UILayout.bl_rna.functions` → `progress` has parameters `text '' / text_ctxt '' / translate True / factor 0.0 / type 'BAR'`, and the `type` enum items are `identifier='BAR' name='Bar'` and `identifier='RING' name='Ring'`. RNA enums take the IDENTIFIER; the `name` is display-only, so `progress(type="Bar")` raises TypeError inside `draw()`. The Models tab sentence `Presentation: this Blender build does not accept the type 'Bar'.` was exactly that, produced by the `_row_progress` fallback feeding `_presentation_gap`.
+- Decision: the progress-style vocabulary lives in `ui_helpers` (`PROGRESS_BAR`/`PROGRESS_RING`/`PROGRESS_STYLES`/`PROGRESS_STYLE_DEFAULT` + `progress_style()` answering None off-enum) and `_card_activity` in `ui.py` returns the identifiers. WHY: one authority for the draw, the card's own style choice, and the AST scan; a literal in `ui.py` can drift back unchecked. `PROGRESS_STYLE_NAMES = ("Bar","Ring")` exists ONLY to recognize an obsolete request when retracting a gap sentence — it is never handed to the enum.
+- Decision: `_row_progress` checks the style against the RNA identifiers BEFORE the call. WHY: an invalid style is a known-bad request, not something to discover by raising; the slot still draws with Blender's default so the card's buttons never reflow, and a genuine TypeError (an identifier this build lacks) is still recovered.
+- Decision: `_resolve_progress_style(style)` retracts, on a successful draw, the gap sentence for that style and the sentences that blamed the display names. WHY: the gap sentence is a claim about what this build accepts; once the panel draws an identifier the claim is false and the Root panel would keep alerting all session about a resolved presentation error. A gap that never reached a successful draw (e.g. the `icon 'WRENCH'` sentence) is never silenced.
+- Dead end (measured): no program can call `UILayout.progress` in this build. `bpy.types.UILayout` exposes no class-level `progress` (only RNA/collection members), `bpy.context.ui` is None in `-b`, and even in a WINDOWED run (`-X --no-console --python` + a `bpy.app.timers` callback at 3 s) `bpy.context.ui` and `bpy.context.ui_list` are both None — a UILayout instance exists only inside a panel `draw()`, which 5.2 never repaints without the human's redraw. The build's RNA metadata is therefore the strongest authority reachable; the drawn row belongs to the human GUI pass.
+- Restated (never weakened): `tests/test_ui_task_queue.py` stub default `type="BAR"` plus `row[3] == "BAR"` / `"RING"` assertions; `progress` stub defaults in `test_ui_card_geometry.py`, `test_ui_installed_truth.py`, `test_ui_error_rows.py`, `test_ui_icon_presentation_guard.py`, `test_operation_card_words.py` — CHANGED WITH T-071 comments.
+- Suite: 590 → `Ran 601 tests in 51.982s OK`. New `tests/test_ui_progress_style_identifiers.py` (11): enum vocabulary, `progress_style` rejects the names, `_card_activity` returns identifiers in every state (RING only counter-less), an `RNAEnumLayout` that raises RNA's TypeError outside BAR/RING draws both styles with one slot and surviving presses, a producer handing `"Bar"` never reaches the enum, a resolved style error stops being reported while a true icon gap survives, and an AST scan over `sculptr/ui.py` + `sculptr/ui_helpers.py` blocks a non-identifier `type=` literal, a display name returned as a style, and any computed style that skips `progress_style`.
+
+## 2026-11-30 (session 2026-11-29-t072, T-072 review adjustments to Phase B)
+
+- Decision: a stage row never reads the panel's checkboxes again — `stages.stage_view` dropped its `enabled`/`geometry` parameters and answers only from the job's own record. A record that cannot attribute a stage answers `Unknown` (new `stages.STATUSES` member, neutral INFO icon), which is kept apart from the `Skipped` a record that named its stages and left that stage out can prove, and from the `Unavailable` a capability gap states with its reason. WHY: the review forbade historical job rows deriving their stage configuration from the current panel — an archived job re-drawn after the user unchecked a toggle used to claim the opposite of what it ran, and no older record can be repaired by inventing a stage set.
+- Decision: one job's geometry mode is one claim, so `workflow.stage_selection` also takes the request's `geometry_component` and the `model_id` it resolved to and refuses a trio that contradicts itself, and `EngineDaemon._inference` passes all three from the command before any preprocessing. The refusal raises `workflow.StageCombinationRefused` (a `ValueError`, so the existing `_run_job` handler records it) which `_failure_code` maps to the structured `stages_impossible` and `_failure_phase` to `stages`. WHY: the job record then cannot name one mode in `workflow`, another in `geometry_component` and a third behind `model_id`; and the existing structured-error mechanism (typed exception → `error_code` in the job record) is the only channel — adding a second error path was refused.
+- Kept deliberate: provisioning (`workflow.plan`/`plan_is_valid`) still accepts BOTH geometry checkpoints — downloading both is one transaction and nothing about the store objects to it — while one job refuses them. Pinned by `test_provisioning_still_carries_both_geometry_checkpoints`.
+- Suite: 635 → `Ran 639 tests in 51.802s OK` (+4 pins in `tests/test_per_job_stage_selection.py`; `tests/test_generation_stage_rows.py` fixtures restated to name their stages in the job's record, and the idle panel's geometry backend restated to `no geometry mode selected`). Deploy: `unsloth-tmp/t070_sync_deploy.py` with 0 blender processes — repo=29 copied=5 mismatch=0 extra=0, installed tree byte-compiles 29/29.
+- Decision (P4): readiness for a WORKFLOW STAGE is decided in exactly one place — `readiness.stage_readiness(models_root, requirements)` — which decides from the requirements it is handed (model identities, worker profiles, the build's capability word, announced sizes) and reads no registry of its own; `workflow.component_requirements(component_id)` states the ask from `workflow.COMPONENTS` plus the profiles the runtime manifest derives, and `workflow.component_state` only delegates (`workflow.py` no longer imports `artifact_truth`). WHY: the review requires exactly one authoritative readiness evaluator, and the card used to compose installed/verified/environment/ready where it was drawn, which is how a card could claim a stage runs because a directory exists while the engine refused the same stage. Proven by `tests/test_stage_registry_readiness.py` (9): swapping `workflow.stage_readiness` changes what `component_state` answers, so no second decision path survives.
+- Decision (P4): the generic stage surface is `workflow.stage_registry(models_root, platform)` — one row per stage in registry order, each keyed by model identity — so a page organized by stage, the bridge snapshot and the task queue all read one answer instead of walking the store or deciding readiness again. Provisioning and the registry keep holding BOTH geometry checkpoints side by side (distinct model identities) while one job refuses them; the two rules stay provably separate.
+- Suite after P4: `Ran 648 tests in 53.328s OK`; graph 3344 nodes / 8512 edges / 127 communities; deploy repo=29 copied=2 mismatch=0 extra=0 with 0 blender processes.
+- Decision (P6): a stage's readiness may consume SHARED evidence — `stage_readiness(models_root, requirements, *, truths=None)`, and the same `truths=` pass-through on `component_state`/`stage_registry`/`aggregate`; `stage_registry` evaluates `model_artifacts(models_root)` once per reading, and `bridge.workflow_view` hands it the snapshot's own `self._readiness()[0]` truths, so one rendering walks the store once and a model card cannot contradict the stage card beside it. Kept snapshot-scoped on purpose: no new persistent cache, no new invalidation infra (the bridge's existing 1 s readiness window is pre-existing). WHY: the review demanded snapshot consistency and no redundant reads, and a per-component re-walk is exactly the pair of readings that used to disagree. Pinned by `tests/test_snapshot_readiness_agreement.py`: same truths -> identical rows in every consumer; a row follows handed evidence rather than re-reading; a fresh reading sees bytes written between readings; no second decision symbol (`artifact_truth`/`generation_readiness`/`readiness_for_store`) survives in the registry module.
+- Decision (P6): historical execution status and current capability status stay distinct. A job record that names no stages answers `Unknown` for the stages whose answer depends on selection (clean/enhance/paint), with the capability gap moved to a secondary `detail_secondary` note that `ui.py` draws after ` · `; `Skipped` requires the record to name its stages and exclude that stage; `Unavailable` remains for a stage the record DID name and for the idle panel (no job at all), which answers for this build. No schema redesign -- one extra key on two rows.
+- Decision (P6): the install lock's holder is proven by liveness PLUS process identity, never by age. `process.process_creation_time(pid)` reads Windows `GetProcessTimes` creation ticks (100 ns, epoch 1601-01-01 = 11,644,473,600 s from 1970 -- confirmed empirically against a spawned process; a creation time placed in the future refuses rather than guessing), `/proc` on Linux; `process.lock_identity(pid, acquired_at) -> (stale, started, identity)` is the ONE rule shared by the bridge and the engine (`assertIs` pinned). `_runtime_lock` reclaims only when `state != "held"` -- corpse OR `identity == "reused"` (a process that began after the lock cannot have written it) -- and logs `holder_pid`/`holder_identity`; ambiguous probes stay `held` (wait, do not reclaim).
+- Fixture restated honestly (P6): `tests/test_task_queue_lifecycle.py` had recorded a holder acquisition 45 s before the test process began, which describes a recycled pid, not a holder; the acquisition moved to the reading's own moment with a comment stating a lock cannot predate its holder's beginning.
+- Suite after P6: `Ran 669 tests in 53.070s OK` (648 + 20 new + 1 idle-panel pin); graph 3405 nodes / 8653 edges / 135 communities; deploy repo=29 copied=7 mismatch=0 extra=0 with 0 blender processes, installed tree byte-compiles 29/29.
+- Deploy: `unsloth-tmp/t070_sync_deploy.py` with Blender closed (0 blender processes) — repo=27 copied=2 (`ui.py`, `ui_helpers.py`) mismatch=0 extra=0, then 27/27 sha256-identical. Real-Blender check of the INSTALLED copy: enum `('BAR','RING')` default `'BAR'`, installed vocabulary matches it, `progress_style('Bar') is None`, `_card_activity` source returns no display name, `sculptr.register()` ok, `SCULPTR_PT_models` in `bpy.types`.
+
+## 2026-11-30 (session 2026-11-29-t072, T-072 project isolation + durable settings + per-job stage selection)
+
+- Decision: AUTOMATIC import requires ownership of the LIVE Blender runtime — this module's document token AND `scene.session_uid` AND `os.getpid()` still answering the same numbers. A saved `project_path` + scene name is NOT authority; it moved to `recovery_matches`/`belonging` (labels + explicit import only). WHY: reopening a file, a Save As, a second window or a second Blender process is a new document, and the confirmed T-072 cause was `operators._auto_import_poll` claiming the NEWEST completed `generate` row from the GLOBAL transport tree — the archived rows carried no identity at all, so the 4 GLBs still on disk are what every new window imports today. A record whose runtime numbers no longer match is refused even when its token reads alike: that is the PID-reuse guard on this side.
+- Decision: import idempotency comes from the object custom property `sculptr_job` written on every object an import added, read back by scanning `scene.objects` (`_imported_objects(scene, job_id)`). WHY: a missed acknowledgement or an interrupted recovery must not add a second copy; the scene answers for itself with no journal, pointer or session to believe, so recovery is idempotent rather than best-effort. Two rejected alternatives: a session-scoped set (dies with the session) and `obj.meta_data` — Blender 5.2 `bpy.types.Object` has NO `meta_data` (AttributeError), while `obj["sculptr_job"] = "gen-abc"` writes and reads back as `str` (probe `unsloth-tmp/t072_marker_probe.py`).
+- Decision: the engine's job journal stays the single persistent authority for `import_state`; Blender reports the verdict after verifying real scene objects and the engine persists it. Legacy destination-less rows stay recoverable but are never auto-imported and are NEVER backfilled with project ownership; they can be imported explicitly into the open scene. WHY: inventing ownership for an older build's row would authorize an import into a document that never produced it.
+- Decision: settings live in Blender's own user configuration directory `bpy.utils.user_resource("CONFIG", path="sculptr")/settings.json` (schema 1, `global` + `last_used`, atomic via `protocol.atomic_write_json`, debounced 1.0 s, flushed from an `exit_pre` handler). Add-on preferences were rejected. WHY: preferences force Blender to save the user's preferences (and a `.blend` save) as a side effect of a SculptR edit; nothing here writes a `.blend`. Reuse, not duplication: `protocol.atomic_write_json`/`read_json` are the same primitives the job journal uses.
+- Decision: the stage set belongs to the JOB, not to the panel. `JobStateWriter._state` writes `workflow` + `geometry_component` into the durable row, continuation commands inherit them, and `stages.stage_view` reads the job's record before the caller's view. WHY: five rows that read the scene's checkboxes moved a stage the moment the user unchecked a toggle mid-run, and the payload said `shape_single` beside a `shape_mv` route (`geometry_component` is chosen by the request's images) — three claims that could disagree. `_workflow_enabled` (the raw checkbox read) stays unchanged; `ui.py` and the Models cards still use it for what they own.
+- Decision: `workflow.stage_selection(enabled)` is the stage-selection rule for ONE job, kept apart from `plan`/`plan_is_valid`. WHY: provisioning may legitimately hold both geometry checkpoints (one download transaction), but one request carries one view set and one geometry worker, so a job carrying both modes runs neither and says so with the same sentence at both ends (Generate button, `EngineDaemon._inference`). The registry stays the only requirements source; no second readiness evaluator was added.
+- Verified (Blender 5.2.3 LTS e13b728c6880, headless): `bpy.app.handlers` collections `load_pre`/`load_post`/`load_post_fail`/`blend_import_pre/post`/`save_pre/save_post`/`undo_pre/post`/`depsgraph_update_post` exist; there is NO `bpy.app.data_py_*` and NO `bpy.app.handlers.run_function` in 5.2; `bpy.data` exposes ONLY `filepath` ("" when unsaved) and `is_saved` — no `file_write`/`file_load`/`file_save`/`file_open`, so a headless project-open simulation is impossible and handler wiring is proven by registration counts only. `bpy.context.scene.session_uid` is an int (probe 34). `bpy.app.timers` remain the only legal main-thread scene-edit hook.
+- Suite: 590 → 601 (T-071) → 616 (Phase A, +13 `tests/test_project_ownership.py`) → 624 (review decisions, +8 `tests/test_import_ownership.py`) → `Ran 635 tests in 53.025s OK` (Phase B, +11 `tests/test_per_job_stage_selection.py`). Restated, never weakened: the path-match authorization test became `test_a_reopened_saved_project_is_labelled_but_never_authorized`; `test_result_keeping_and_recovery.py`'s `_import_glb` fake gained the `job_id` argument. Cross-module stub collision required re-pinning `ownership.bpy`/`persistence.bpy` at TEST time — `unittest discover` imports every module before running any test, so a module-level pin loses.
+- P5 (T-072): external artifact locations are references, verified before registration (digest+length+companions), answered by the single readiness authority with `source/place`, propagated into inference through `model_directory` + `artifact_paths`, asserted by the backend loader, protected from cleanup, and switchable transactionally; suite 688 OK.

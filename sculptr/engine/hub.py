@@ -54,7 +54,11 @@ from ..transfers import (
 from .protocol import CancelledError, atomic_write_json, contained_path
 
 
-Progress = Callable[[str, int, int, str], None]
+# Positionally: (phase, completed bytes, total bytes, message). A verifier that
+# also counts whole items may pass the bounded `files=(done, total)` keyword, so
+# a card can state "2 / 7 files verified" from the verifier's own file count and
+# not from a byte fraction rounded to a fake count.
+Progress = Callable[..., None]
 Cancelled = Callable[[], bool]
 FileProgress = Callable[[int], None]
 Checkpoint = Callable[[str, int, str | None], None]
@@ -1085,6 +1089,8 @@ def check_model(
     proven_paths = frozenset(proven)
     total = sum(item.size for item in manifest)
     completed = 0
+    files_total = len(manifest)
+    files_done = 0
     for remote in manifest:
         if cancelled():
             raise CancelledError()
@@ -1096,6 +1102,14 @@ def check_model(
             return False, remote.local_path
         if remote.local_path in proven_paths:
             completed += remote.size
+            files_done += 1
+            progress(
+                "verifying",
+                completed,
+                total,
+                f"Verified {remote.local_path} against this run ({files_done} of {files_total} files)",
+                files=(files_done, files_total),
+            )
             continue
         sha256 = hashlib.sha256() if remote.sha256 else None
         sha1 = hashlib.sha1(f"blob {remote.size}\0".encode()) if remote.git_sha1 else None
@@ -1108,11 +1122,19 @@ def check_model(
                 if sha1:
                     sha1.update(chunk)
                 completed += len(chunk)
-                progress("verifying", completed, total, f"Verifying {remote.local_path}")
+                progress("verifying", completed, total, f"Verifying {remote.local_path}", files=(files_done, files_total))
         if sha256 and sha256.hexdigest() != remote.sha256.lower():
             return False, remote.local_path
         if sha1 and sha1.hexdigest() != (remote.git_sha1 or "").lower():
             return False, remote.local_path
+        files_done += 1
+        progress(
+            "verifying",
+            completed,
+            total,
+            f"Verified {remote.local_path} ({files_done} of {files_total} files)",
+            files=(files_done, files_total),
+        )
     return True, ""
 
 

@@ -122,5 +122,59 @@ class StateRoundTrip(unittest.TestCase):
             self.assertFalse(state["profiles"]["hi3d"]["healthy"])
 
 
+class InstalledClaim(unittest.TestCase):
+    """One question the Runner card asks the state: is the runner installed?
+
+    The reader asked for a finish stamp no writer produced, so the live store read
+    "Not Downloaded" and pressed a download over 5.5 GB of installed artifacts. The
+    writer now records the finish of provisioning, and the reader still admits an
+    older state when the environment it names is on disk.
+    """
+
+    def test_finished_provisioning_stamps_the_state_and_the_card(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            installer = _installer(root)
+            installer._persist(
+                ("hunyuan",),
+                {"hunyuan": _environment("hunyuan", root)},
+                {"hunyuan": {"healthy": True, "failed": ()}},
+            )
+            state = read_state(root)
+            self.assertIsInstance(
+                state["installed_at"],
+                float,
+                msg="the finish of provisioning was not recorded where the card reads it",
+            )
+            self.assertTrue(
+                runtime.status(root)["installed"],
+                msg="an installed runner hid itself from its card",
+            )
+
+    def test_an_environment_that_is_not_on_disk_stops_claiming_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            state_path = runner_root(root) / STATE_FILE
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "runner_version": RUNNER_VERSION,
+                        "platform": "nt-x86_64",
+                        "profiles": {
+                            "hunyuan": {
+                                "python": str(Path(root) / "deleted" / "python"),
+                                "healthy": True,
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                runtime.status(root)["installed"],
+                msg="an environment the disk does not have was called installed",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

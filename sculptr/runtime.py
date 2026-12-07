@@ -69,6 +69,52 @@ def license_notice(rule_key: str) -> dict:
     }
 
 
+def venv_base_home(environment) -> Path | None:
+    """The base Python build an environment was created from, per its own pyvenv.cfg.
+
+    `home =` in `<environment>/pyvenv.cfg` names the build the environment's
+    launcher resolves its standard library and DLLs through; it is read here
+    verbatim so a caller can ask whether the bytes the environment depends on
+    still exist, without re-deriving the rule the venv builder used.
+    """
+    cfg = Path(str(environment)) / "pyvenv.cfg"
+    try:
+        text = cfg.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.strip().startswith("home") and "=" in line:
+            value = line.split("=", 1)[1].strip()
+            return Path(value) if value else None
+    return None
+
+
+def venv_base_missing(environment) -> Path | None:
+    """The base home an environment cannot resolve, when its recorded home is gone.
+
+    A virtual environment's launcher is only as alive as the build it was created
+    from: a uv redirector whose `home` no longer exists answers with a short
+    message and a non-zero exit (measured: 103 on Windows) before it can import
+    anything -- so the question a caller must ask before launching a worker is not
+    whether the launcher FILE exists (the redirector always does) but whether the
+    build it points at is still on disk. Returns the missing home, or None when the
+    environment resolves normally (including when no pyvenv.cfg exists, which is a
+    different failure the launcher itself reports).
+    """
+    home = venv_base_home(environment)
+    if home is None:
+        return None
+    directory, launcher = environment_launcher(os.name)
+    if (home / directory / launcher).is_file():
+        return None
+    # uv records `home` as the build root itself (the directory carrying the
+    # interpreter), so both spellings are accepted: a root that holds its own
+    # launcher resolves, and a root that holds none cannot.
+    if (home / launcher).is_file():
+        return None
+    return home
+
+
 def environment_launcher(os_name: str) -> tuple[str, str]:
     """Where an environment keeps its own launcher, per platform."""
     return ("Scripts", "python.exe") if os_name == "nt" else ("bin", "python")
@@ -368,16 +414,71 @@ def read_state(models_root):
     return payload if isinstance(payload, dict) else None
 
 
+def artifact_plan(platform: str, profiles: Iterable[str]) -> tuple[dict[str, Any], ...]:
+    """The pinned artifacts in install order, with the text a reader can use.
+
+    Install order matters and is not cosmetic: `plan` sequences each worker's
+    dependencies first, so "artifact 2 of 4" means the same thing to the reader
+    that the engine's own sequence means. Deliberately NOT `journal_entries`:
+    that projection is the transfer identity, and identity keys are exactly what
+    a description must never be — a description is not part of what a transfer
+    *is*, and adding one there would move every durable id already on disk.
+    """
+    seen: set[str] = set()
+    ordered: list[dict[str, Any]] = []
+    for entry in _planned(platform, profiles):
+        identity = artifact_identity(entry)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        ordered.append(
+            {
+                "ordinal": len(ordered) + 1,
+                "artifact_id": entry["artifact_id"],
+                "kind": entry["kind"],
+                "local_path": entry["target"],
+                "size": int(entry.get("size") or 0),
+                "profiles": tuple(entry.get("profiles") or ()),
+                "label": entry.get("label", ""),
+                "purpose": entry.get("purpose", ""),
+            }
+        )
+    return tuple(ordered)
+
+
+def _planned(platform: str, profiles: Iterable[str]) -> tuple[dict[str, Any], ...]:
+    """Every pinned artifact for these profiles, in dependency order."""
+    wanted = {str(name) for name in profiles}
+    ordered_profiles = tuple(name for name in PROFILES if name in wanted) + tuple(
+        sorted(name for name in wanted if name not in PROFILES)
+    )
+    collected: list[dict[str, Any]] = []
+    for profile in ordered_profiles:
+        collected.extend(plan(platform, profile))
+    return tuple(collected)
+
+
 def status(models_root) -> dict:
     """Aggregate runner status for the single Runner card in the UI."""
     state = read_state(models_root)
     profiles = eligible_profiles((state or {}).get("platform", ""))
-    ready = tuple(
-        name for name, info in (state or {}).get("ready", {}).items() if info.get("healthy")
+    recorded = (state or {}).get("profiles") or {}
+    ready = tuple(name for name, info in recorded.items() if info.get("healthy"))
+    environments_present = any(
+        Path(str(info.get("python") or "")).is_file() for info in recorded.values()
     )
     return {
         "version": RUNNER_VERSION,
-        "installed": bool(state and state.get("installed_at")),
+        # The writer stamps the finish date now; a state written before it did still
+        # says what it can: a version plus an interpreter that exists on disk is an
+        # installed environment, and the card must not offer to download one.
+        "installed": bool(
+            state
+            and (
+                state.get("installed_at")
+                or (state.get("runner_version") and environments_present)
+            )
+        ),
         "ready_profiles": ready,
         "profiles": profiles,
         "state": state or {},
@@ -400,4 +501,5 @@ __all__ = [
     "estimate",
     "read_state",
     "status",
+    "artifact_plan",
 ]

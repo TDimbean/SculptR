@@ -54,6 +54,39 @@ class FolderGateTests(unittest.TestCase):
         self.assertTrue(has_active_jobs(snapshot))
         self.assertTrue(transfer_busy(snapshot["transfers"][0]))
 
+    def test_a_retired_identity_cannot_hold_the_gate(self) -> None:
+        """The live store's shape: one `retrying` record of an identity the pins
+        replaced, and terminal job rows of it. The cards refuse that identity, so
+        no Pause or Cancel can clear the gate -- only the identity rule can."""
+        snapshot = {
+            "jobs": [
+                {"job_id": "resume-1", "action": "download_model", "status": "failed"},
+                {"job_id": "resume-2", "action": "download_model", "status": "paused"},
+            ],
+            "transfers": [
+                {"transfer_id": "t-" + "5" * 32, "state": "retrying", "superseded": True},
+                {"transfer_id": "t-" + "6" * 32, "state": "installed", "superseded": True},
+            ],
+            "current_transfer_ids": {"hunyuan": "t-" + "7" * 32},
+        }
+        self.assertFalse(has_active_jobs(snapshot))
+        self.assertFalse(transfer_busy(snapshot["transfers"][0]))
+
+    def test_work_of_the_current_identity_still_holds_the_gate(self) -> None:
+        """The asymmetric rule stays: only a retired identity is history."""
+        snapshot = {
+            "jobs": [],
+            "transfers": [{"transfer_id": "t-" + "8" * 32, "state": "retrying", "superseded": False}],
+            "current_transfer_ids": {"runner": "t-" + "8" * 32},
+        }
+        self.assertTrue(has_active_jobs(snapshot))
+        self.assertTrue(transfer_busy(snapshot["transfers"][0]))
+
+    def test_a_record_without_identity_knowledge_keeps_the_old_reading(self) -> None:
+        """No flag means no knowledge, and no knowledge stays conservative."""
+        record = {"transfer_id": "t-" + "9" * 32, "state": "retrying"}
+        self.assertTrue(transfer_busy(record))
+
     def test_finished_and_abandoned_records_free_the_gate(self) -> None:
         snapshot = {
             "jobs": [

@@ -81,6 +81,27 @@ HUNYUAN_FILES = (
 )
 
 
+# The segmenter checkpoint, pinned at one commit rather than at the moving main
+# branch. Unlike the geometry checkpoints this one is stored as a plain LFS file,
+# so its pointer publishes the content SHA-256 and size of `model.safetensors`
+# at this exact revision; both are read from the pinned revision's metadata on
+# 2026-11-25 and enforced at transfer time like every other pin. The small
+# non-LFS files (config.json, preprocessor_config.json, README.md) carry only a
+# git blob hash, which the hub verifies through that field instead. They land
+# under `feynobg/` rather than loose at the store root because the loader reads
+# that directory as one unit: config.json, model.safetensors and
+# preprocessor_config.json belong together.
+FEYNOBG_FILES = (
+    FileRule("config.json"),
+    FileRule(
+        "model.safetensors",
+        "7ee181389acf07c6dcf3d72caba2d169224caacdde8bb837ecf7aa3e22e0c3aa",
+    ),
+    FileRule("preprocessor_config.json"),
+    FileRule("README.md"),
+)
+
+
 CATALOG: dict[str, ModelSpec] = {
     "hunyuan": ModelSpec(
         model_id="hunyuan",
@@ -199,6 +220,28 @@ CATALOG: dict[str, ModelSpec] = {
                 ),
                 exclude=("*/training/*", "*/checkpoint-*/*"),
                 discard_duplicate_bins=True,
+            ),
+        ),
+    ),
+    # The background-removal checkpoint. It is a component of the Models section like
+    # every other pinned payload -- one card, one resumable transfer, the same
+    # Installed/Not Downloaded/Failed states -- because automatic preprocessing has
+    # to install it on the first generation that needs it, and a card is the only
+    # place those states can be read from. The license is declared apache-2.0 by the
+    # card at the pinned revision, which covers the weights and the nobg code that
+    # reads them, so no acceptance gate is asked for (unlike the Hunyuan weights).
+    "feynobg": ModelSpec(
+        model_id="feynobg",
+        name="FeyNoBg Background Removal",
+        display_size="1.05 GB",
+        role="Removes the background from opaque input images before shape generation.",
+        repositories=(
+            RepositorySpec(
+                repo_id="feyninc/FeyNobg",
+                revision="c1fd67fbefe3efeb78fe2a003270fb5350a0bb1c",
+                target_prefix="feynobg",
+                include=tuple(rule.path for rule in FEYNOBG_FILES),
+                files=FEYNOBG_FILES,
             ),
         ),
     ),

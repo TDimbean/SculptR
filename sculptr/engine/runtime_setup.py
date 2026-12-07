@@ -1776,6 +1776,11 @@ class RunnerInstaller:
             "version": RUNNER_VERSION,
             "runner_version": RUNNER_VERSION,
             "platform": platform_key(os.name, platform.machine()),
+            # The card asks whether provisioning finished, and only this writer can
+            # answer it: it runs after every pinned artifact closed and the
+            # environments were built. A later install keeps the first stamp so the
+            # record stays one fact rather than a moving date.
+            "installed_at": previous.get("installed_at") or time.time(),
             "profiles": merged,
             "weights_downloaded": False,
             "note": (
@@ -1868,6 +1873,8 @@ class RunnerInstaller:
             info["healthy"] = False
         state["profiles"] = recorded
         state["runner_version"] = None
+        # An uninstall is not an install: the card must stop saying installed.
+        state["installed_at"] = None
         atomic_write_json(self.root / STATE_FILE, state)
         return {"removed": removed}
 

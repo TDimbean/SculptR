@@ -1,0 +1,414 @@
+.....................................2026-11-26T13:21:44.014+02:00 INFO job_workspace_cleaned removed=4 failures=0
+.........2026-11-26T13:21:44.249+02:00 INFO heartbeat_failed message=[Errno 13] Permission denied: 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmp1zgblipz\\.sculptr\\session\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\client-heartbeat.json'
+2026-11-26T13:21:44.250+02:00 INFO heartbeat_failed message=[Errno 13] Permission denied: 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmp1zgblipz\\.sculptr\\session\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\client-heartbeat.json'
+2026-11-26T13:21:44.256+02:00 INFO bridge_stop reason=__del__
+.2026-11-26T13:21:44.259+02:00 INFO bridge_stop reason=user_stop
+2026-11-26T13:21:44.261+02:00 INFO bridge_stop reason=engine_exit
+.2026-11-26T13:21:44.270+02:00 INFO bridge_stop reason=user_stop
+.2026-11-26T13:21:44.278+02:00 INFO bridge_stop reason=__del__
+.2026-11-26T13:21:44.286+02:00 INFO bridge_stop reason=bridge_stop
+.2026-11-26T13:21:44.294+02:00 INFO bridge_stop reason=__del__
+..................................2026-11-26T13:21:45.093+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ruw6x2j_\session-a pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ruw6x2j_\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:45.110+02:00 INFO storage_cleanup_startup session=11893a741d5c453c9e37a8b80770bfaf pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=869 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:45.120+02:00 INFO job_start session=11893a741d5c453c9e37a8b80770bfaf pid=2400 job=dl-1 action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:45.131+02:00 INFO job_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 job=dl-1 action=download_model phase=downloading completed_bytes=8192 total_bytes=394000 message=Downloading test-model
+2026-11-26T13:21:45.134+02:00 INFO download_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=8192 total_bytes=394000 completed_bytes=0 downloaded=8192
+2026-11-26T13:21:45.136+02:00 INFO download_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=16384 total_bytes=394000 completed_bytes=0 downloaded=16384
+2026-11-26T13:21:45.139+02:00 INFO download_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=24576 total_bytes=394000 completed_bytes=0 downloaded=24576
+2026-11-26T13:21:45.141+02:00 INFO download_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=32768 total_bytes=394000 completed_bytes=0 downloaded=32768
+2026-11-26T13:21:45.143+02:00 INFO download_progress session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=40000 total_bytes=394000 completed_bytes=0 downloaded=40000
+2026-11-26T13:21:45.153+02:00 INFO download_retry session=11893a741d5c453c9e37a8b80770bfaf pid=2400 path=weights.bin offset=40000 size=394000 attempt=1 delay=1.150 reason=truncated_body error=weights.bin: connection ended at 40000 of 394000 expected bytes next_attempt_at=1795692106.294
+2026-11-26T13:21:46.143+02:00 INFO transfer_pause_requested session=11893a741d5c453c9e37a8b80770bfaf pid=2400 transfer=t-39192f16513cbe513ea4c565b1fe4632 job=dl-1
+2026-11-26T13:21:46.311+02:00 INFO transfer_paused session=11893a741d5c453c9e37a8b80770bfaf pid=2400 job=dl-1 reason=paused message=Paused by user; committed bytes kept
+2026-11-26T13:21:46.330+02:00 INFO engine_exit session=11893a741d5c453c9e37a8b80770bfaf pid=2400 reason=test_finished interrupted=[]
+2026-11-26T13:21:46.683+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ruw6x2j_\session-b pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ruw6x2j_\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:46.711+02:00 INFO storage_cleanup_startup session=e388dabd8a214637bc8219bd4eb3d955 pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=45062 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:46.718+02:00 INFO payload_discarded session=e388dabd8a214637bc8219bd4eb3d955 pid=2400 model_id=test-model files=1
+2026-11-26T13:21:46.734+02:00 INFO engine_exit session=e388dabd8a214637bc8219bd4eb3d955 pid=2400 reason=test_finished interrupted=[]
+.2026-11-26T13:21:47.192+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ux767olu\session-a pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ux767olu\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:47.206+02:00 INFO storage_cleanup_startup session=81d2cff54e174752a86bac75bef1d546 pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=875 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:47.215+02:00 INFO job_start session=81d2cff54e174752a86bac75bef1d546 pid=2400 job=dl-1 action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:47.224+02:00 INFO job_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 job=dl-1 action=download_model phase=downloading completed_bytes=8192 total_bytes=394000 message=Downloading test-model
+2026-11-26T13:21:47.226+02:00 INFO download_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=8192 total_bytes=394000 completed_bytes=0 downloaded=8192
+2026-11-26T13:21:47.228+02:00 INFO download_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=16384 total_bytes=394000 completed_bytes=0 downloaded=16384
+2026-11-26T13:21:47.231+02:00 INFO download_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=24576 total_bytes=394000 completed_bytes=0 downloaded=24576
+2026-11-26T13:21:47.234+02:00 INFO download_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=32768 total_bytes=394000 completed_bytes=0 downloaded=32768
+2026-11-26T13:21:47.236+02:00 INFO download_progress session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=40000 total_bytes=394000 completed_bytes=0 downloaded=40000
+2026-11-26T13:21:47.246+02:00 INFO download_retry session=81d2cff54e174752a86bac75bef1d546 pid=2400 path=weights.bin offset=40000 size=394000 attempt=1 delay=1.042 reason=truncated_body error=weights.bin: connection ended at 40000 of 394000 expected bytes next_attempt_at=1795692108.279
+2026-11-26T13:21:48.244+02:00 INFO transfer_pause_requested session=81d2cff54e174752a86bac75bef1d546 pid=2400 transfer=t-39192f16513cbe513ea4c565b1fe4632 job=dl-1
+2026-11-26T13:21:48.295+02:00 INFO transfer_paused session=81d2cff54e174752a86bac75bef1d546 pid=2400 job=dl-1 reason=paused message=Paused by user; committed bytes kept
+2026-11-26T13:21:48.328+02:00 INFO engine_exit session=81d2cff54e174752a86bac75bef1d546 pid=2400 reason=test_finished interrupted=[]
+2026-11-26T13:21:48.776+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ux767olu\session-b pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ux767olu\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:48.804+02:00 INFO storage_cleanup_startup session=970a25ec0201499ea4f6c3232f7632ba pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=45065 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:48.809+02:00 INFO transfer_resume session=970a25ec0201499ea4f6c3232f7632ba pid=2400 transfer=t-39192f16513cbe513ea4c565b1fe4632 model_id=test-model action=download_model from_state=paused completed_bytes=40000 total_bytes=394000
+2026-11-26T13:21:48.810+02:00 INFO job_start session=970a25ec0201499ea4f6c3232f7632ba pid=2400 job=resume-5c283a53807c action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:48.810+02:00 INFO transfers_resumed session=970a25ec0201499ea4f6c3232f7632ba pid=2400 count=1
+2026-11-26T13:21:48.825+02:00 INFO download_resume session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=40000 end=393999 size=394000 status=206
+2026-11-26T13:21:48.830+02:00 INFO job_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 job=resume-5c283a53807c action=download_model phase=downloading completed_bytes=48192 total_bytes=394000 message=Downloading test-model
+2026-11-26T13:21:48.832+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=48192 total_bytes=394000 completed_bytes=0 downloaded=48192
+2026-11-26T13:21:48.834+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=56384 total_bytes=394000 completed_bytes=0 downloaded=56384
+2026-11-26T13:21:48.836+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=64576 total_bytes=394000 completed_bytes=0 downloaded=64576
+2026-11-26T13:21:48.839+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=72768 total_bytes=394000 completed_bytes=0 downloaded=72768
+2026-11-26T13:21:48.841+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=80960 total_bytes=394000 completed_bytes=0 downloaded=80960
+2026-11-26T13:21:48.844+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=89152 total_bytes=394000 completed_bytes=0 downloaded=89152
+2026-11-26T13:21:48.846+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=97344 total_bytes=394000 completed_bytes=0 downloaded=97344
+2026-11-26T13:21:48.848+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=105536 total_bytes=394000 completed_bytes=0 downloaded=105536
+2026-11-26T13:21:48.850+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=113728 total_bytes=394000 completed_bytes=0 downloaded=113728
+2026-11-26T13:21:48.852+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=121920 total_bytes=394000 completed_bytes=0 downloaded=121920
+2026-11-26T13:21:48.854+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=130112 total_bytes=394000 completed_bytes=0 downloaded=130112
+2026-11-26T13:21:48.856+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=138304 total_bytes=394000 completed_bytes=0 downloaded=138304
+2026-11-26T13:21:48.858+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=146496 total_bytes=394000 completed_bytes=0 downloaded=146496
+2026-11-26T13:21:48.860+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=154688 total_bytes=394000 completed_bytes=0 downloaded=154688
+2026-11-26T13:21:48.863+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=162880 total_bytes=394000 completed_bytes=0 downloaded=162880
+2026-11-26T13:21:48.865+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=171072 total_bytes=394000 completed_bytes=0 downloaded=171072
+2026-11-26T13:21:48.867+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=179264 total_bytes=394000 completed_bytes=0 downloaded=179264
+2026-11-26T13:21:48.869+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=187456 total_bytes=394000 completed_bytes=0 downloaded=187456
+2026-11-26T13:21:48.871+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=195648 total_bytes=394000 completed_bytes=0 downloaded=195648
+2026-11-26T13:21:48.873+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=203840 total_bytes=394000 completed_bytes=0 downloaded=203840
+2026-11-26T13:21:48.875+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=212032 total_bytes=394000 completed_bytes=0 downloaded=212032
+2026-11-26T13:21:48.877+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=220224 total_bytes=394000 completed_bytes=0 downloaded=220224
+2026-11-26T13:21:48.890+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=228416 total_bytes=394000 completed_bytes=0 downloaded=228416
+2026-11-26T13:21:48.893+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=236608 total_bytes=394000 completed_bytes=0 downloaded=236608
+2026-11-26T13:21:48.895+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=244800 total_bytes=394000 completed_bytes=0 downloaded=244800
+2026-11-26T13:21:48.897+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=252992 total_bytes=394000 completed_bytes=0 downloaded=252992
+2026-11-26T13:21:48.899+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=261184 total_bytes=394000 completed_bytes=0 downloaded=261184
+2026-11-26T13:21:48.901+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=269376 total_bytes=394000 completed_bytes=0 downloaded=269376
+2026-11-26T13:21:48.903+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=277568 total_bytes=394000 completed_bytes=0 downloaded=277568
+2026-11-26T13:21:48.905+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=285760 total_bytes=394000 completed_bytes=0 downloaded=285760
+2026-11-26T13:21:48.907+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=293952 total_bytes=394000 completed_bytes=0 downloaded=293952
+2026-11-26T13:21:48.909+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=302144 total_bytes=394000 completed_bytes=0 downloaded=302144
+2026-11-26T13:21:48.911+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=310336 total_bytes=394000 completed_bytes=0 downloaded=310336
+2026-11-26T13:21:48.913+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=318528 total_bytes=394000 completed_bytes=0 downloaded=318528
+2026-11-26T13:21:48.915+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=326720 total_bytes=394000 completed_bytes=0 downloaded=326720
+2026-11-26T13:21:48.917+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=334912 total_bytes=394000 completed_bytes=0 downloaded=334912
+2026-11-26T13:21:48.920+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=343104 total_bytes=394000 completed_bytes=0 downloaded=343104
+2026-11-26T13:21:48.922+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=351296 total_bytes=394000 completed_bytes=0 downloaded=351296
+2026-11-26T13:21:48.924+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=359488 total_bytes=394000 completed_bytes=0 downloaded=359488
+2026-11-26T13:21:48.926+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=367680 total_bytes=394000 completed_bytes=0 downloaded=367680
+2026-11-26T13:21:48.928+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=375872 total_bytes=394000 completed_bytes=0 downloaded=375872
+2026-11-26T13:21:48.930+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=384064 total_bytes=394000 completed_bytes=0 downloaded=384064
+2026-11-26T13:21:48.932+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=392256 total_bytes=394000 completed_bytes=0 downloaded=392256
+2026-11-26T13:21:48.936+02:00 INFO download_progress session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin offset=394000 total_bytes=394000 completed_bytes=0 downloaded=394000
+2026-11-26T13:21:48.951+02:00 INFO download_complete session=970a25ec0201499ea4f6c3232f7632ba pid=2400 path=weights.bin bytes=394000 verified=true
+2026-11-26T13:21:48.959+02:00 INFO model_installed session=970a25ec0201499ea4f6c3232f7632ba pid=2400 model=test-model files=1 bytes=394000
+2026-11-26T13:21:48.992+02:00 INFO engine_exit session=970a25ec0201499ea4f6c3232f7632ba pid=2400 reason=test_finished interrupted=[]
+.2026-11-26T13:21:49.406+02:00 INFO engine_already_running session=44b75488ddc14f348b317f66fa6e0e49 pid=2400 holder=13944 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-67bgeiyh\models
+.2026-11-26T13:21:49.438+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-tzeegn_e\session-a pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-tzeegn_e\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:49.452+02:00 INFO storage_cleanup_startup session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=875 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:49.461+02:00 INFO job_start session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 job=dl-1 action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:49.471+02:00 INFO job_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 job=dl-1 action=download_model phase=downloading completed_bytes=8192 total_bytes=394000 message=Downloading test-model
+2026-11-26T13:21:49.474+02:00 INFO download_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=8192 total_bytes=394000 completed_bytes=0 downloaded=8192
+2026-11-26T13:21:49.477+02:00 INFO download_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=16384 total_bytes=394000 completed_bytes=0 downloaded=16384
+2026-11-26T13:21:49.479+02:00 INFO download_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=24576 total_bytes=394000 completed_bytes=0 downloaded=24576
+2026-11-26T13:21:49.481+02:00 INFO download_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=32768 total_bytes=394000 completed_bytes=0 downloaded=32768
+2026-11-26T13:21:49.484+02:00 INFO download_progress session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=40000 total_bytes=394000 completed_bytes=0 downloaded=40000
+2026-11-26T13:21:49.493+02:00 INFO download_retry session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 path=weights.bin offset=40000 size=394000 attempt=1 delay=1.238 reason=truncated_body error=weights.bin: connection ended at 40000 of 394000 expected bytes next_attempt_at=1795692110.722
+2026-11-26T13:21:50.492+02:00 INFO transfer_pause_requested session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 transfer=t-39192f16513cbe513ea4c565b1fe4632 job=dl-1
+2026-11-26T13:21:50.738+02:00 INFO transfer_paused session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 job=dl-1 reason=paused message=Paused by user; committed bytes kept
+2026-11-26T13:21:50.783+02:00 INFO engine_exit session=f1c0e8f84a7345c58536f1a4dfbde0ea pid=2400 reason=test_finished interrupted=[]
+.2026-11-26T13:21:51.016+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ec19n49m\session-d pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-ec19n49m\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:51.030+02:00 INFO storage_cleanup_startup session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=875 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:51.039+02:00 INFO job_start session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 job=dl-1 action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:51.057+02:00 INFO download_retry session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=0 size=394000 attempt=1 delay=1.211 reason=http_500 error=HTTP 500 next_attempt_at=1795692112.259
+2026-11-26T13:21:52.302+02:00 INFO job_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 job=dl-1 action=download_model phase=downloading completed_bytes=8192 total_bytes=394000 message=Downloading test-model
+C:\Python313\Lib\json\encoder.py:414: ResourceWarning: unclosed file <_io.FileIO name=3 mode='rb' closefd=True>
+  def _iterencode(o, _current_indent_level):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+2026-11-26T13:21:52.315+02:00 INFO download_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=8192 total_bytes=394000 completed_bytes=0 downloaded=8192
+2026-11-26T13:21:52.317+02:00 INFO download_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=16384 total_bytes=394000 completed_bytes=0 downloaded=16384
+2026-11-26T13:21:52.319+02:00 INFO download_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=24576 total_bytes=394000 completed_bytes=0 downloaded=24576
+2026-11-26T13:21:52.321+02:00 INFO download_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=32768 total_bytes=394000 completed_bytes=0 downloaded=32768
+2026-11-26T13:21:52.323+02:00 INFO download_progress session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=40000 total_bytes=394000 completed_bytes=0 downloaded=40000
+2026-11-26T13:21:52.334+02:00 INFO download_retry session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 path=weights.bin offset=40000 size=394000 attempt=2 delay=2.291 reason=truncated_body error=weights.bin: connection ended at 40000 of 394000 expected bytes next_attempt_at=1795692114.615
+2026-11-26T13:21:53.355+02:00 INFO workers_abandoned session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 workers=sculptr-download_model-dl-1 grace=1.000
+2026-11-26T13:21:53.360+02:00 INFO engine_lock_held session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 workers=sculptr-download_model-dl-1 severity=warning
+2026-11-26T13:21:53.360+02:00 INFO engine_exit session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 reason=user_quit interrupted=['dl-1']
+.2026-11-26T13:21:53.823+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-wm7_eo60\session-a pid=2400 models=C:\Users\r00st\AppData\Local\Temp\sculptr-engine-wm7_eo60\models client_pid=2400 client_lifetime_supported=true http_timeout=10.000 max_downloads=2
+2026-11-26T13:21:53.837+02:00 INFO storage_cleanup_startup session=f37b7641926743edbf2db326b2ba983a pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=875 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:21:53.846+02:00 INFO job_start session=f37b7641926743edbf2db326b2ba983a pid=2400 job=dl-1 action=download_model model_id=test-model transfer=t-39192f16513cbe513ea4c565b1fe4632
+2026-11-26T13:21:53.855+02:00 INFO job_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 job=dl-1 action=download_model phase=downloading completed_bytes=8192 total_bytes=394000 message=Downloading test-model
+2026-11-26T13:21:53.857+02:00 INFO download_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=8192 total_bytes=394000 completed_bytes=0 downloaded=8192
+2026-11-26T13:21:53.860+02:00 INFO download_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=16384 total_bytes=394000 completed_bytes=0 downloaded=16384
+2026-11-26T13:21:53.862+02:00 INFO download_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=24576 total_bytes=394000 completed_bytes=0 downloaded=24576
+2026-11-26T13:21:53.864+02:00 INFO download_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=32768 total_bytes=394000 completed_bytes=0 downloaded=32768
+2026-11-26T13:21:53.867+02:00 INFO download_progress session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=40000 total_bytes=394000 completed_bytes=0 downloaded=40000
+2026-11-26T13:21:53.877+02:00 INFO download_retry session=f37b7641926743edbf2db326b2ba983a pid=2400 path=weights.bin offset=40000 size=394000 attempt=1 delay=1.214 reason=truncated_body error=weights.bin: connection ended at 40000 of 394000 expected bytes next_attempt_at=1795692115.081
+2026-11-26T13:21:54.626+02:00 INFO transfer_paused session=2eb81a8b6cb44cefbc7b19eb49823d4f pid=2400 job=dl-1 reason=paused message=Paused by user; committed bytes kept
+C:\Python313\Lib\threading.py:996: ResourceWarning: unclosed file <_io.TextIOWrapper name='C:\\Users\\r00st\\AppData\\Local\\Temp\\sculptr-engine-ec19n49m\\models\\.sculptr\\engine.lock' mode='a+' encoding='utf-8'>
+  del self._target, self._args, self._kwargs
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+2026-11-26T13:21:54.905+02:00 INFO transfer_pause_requested session=f37b7641926743edbf2db326b2ba983a pid=2400 transfer=t-39192f16513cbe513ea4c565b1fe4632 job=dl-1
+2026-11-26T13:21:55.099+02:00 INFO transfer_paused session=f37b7641926743edbf2db326b2ba983a pid=2400 job=dl-1 reason=paused message=Paused by user; committed bytes kept
+2026-11-26T13:21:55.115+02:00 INFO engine_exit session=f37b7641926743edbf2db326b2ba983a pid=2400 reason=test_finished interrupted=[]
+.2026-11-26T13:21:55.441+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.442+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.453+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.453+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.464+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.465+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.475+02:00 INFO resume_stalled transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 stalls=3 backoff_seconds=30 severity=warning
+.2026-11-26T13:21:55.541+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.542+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.554+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.554+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.564+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.565+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.574+02:00 INFO resume_stalled transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 stalls=3 backoff_seconds=30 severity=warning
+2026-11-26T13:21:55.623+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=retrying completed_bytes=15569875 total_bytes=8440780243
+2026-11-26T13:21:55.623+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:55.687+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.688+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.698+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.698+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.709+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.709+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.719+02:00 INFO resume_stalled transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 stalls=3 backoff_seconds=30 severity=warning
+2026-11-26T13:21:55.781+02:00 INFO resume_stalled transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 stalls=4 backoff_seconds=60 severity=warning
+.2026-11-26T13:21:55.848+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.848+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.878+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.878+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.913+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.913+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:55.977+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.977+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.988+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.989+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:55.999+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:55.999+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:56.009+02:00 INFO resume_stalled transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 stalls=3 backoff_seconds=30 severity=warning
+.2026-11-26T13:21:56.072+02:00 INFO runner_resume_profile_names_missing transfer=t-262a05bb9aa2f473a37b74ab75a50980 action=using_pinned_profiles severity=warning
+2026-11-26T13:21:56.073+02:00 INFO transfer_resume transfer=t-262a05bb9aa2f473a37b74ab75a50980 model_id=runner action=runtime_install from_state=paused completed_bytes=0 total_bytes=8440780243
+2026-11-26T13:21:56.073+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:56.127+02:00 INFO transfer_resume transfer=t-d337427e310f57644fc084a800d0429a model_id=some-model action=download_model from_state=paused completed_bytes=1500 total_bytes=8440780243
+2026-11-26T13:21:56.128+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:56.183+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:56.184+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:56.242+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:56.243+02:00 INFO transfers_resumed count=1
+2026-11-26T13:21:56.272+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:56.273+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:56.337+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:56.337+02:00 INFO transfers_resumed count=1
+.2026-11-26T13:21:56.392+02:00 INFO transfer_resume transfer=t-f818c019aa9fcb2b9ff23854f1a3a3a0 model_id=runner action=runtime_install from_state=paused completed_bytes=3000 total_bytes=8440780243
+2026-11-26T13:21:56.393+02:00 INFO transfers_resumed count=1
+..........................................................................................----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 62752)
+Traceback (most recent call last):
+  File "C:\Python313\Lib\socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 761, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 436, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 424, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 85, in do_GET
+    self._blob()
+    ~~~~~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 166, in _blob
+    self.wfile.write(piece)
+    ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 840, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 62763)
+Traceback (most recent call last):
+  File "C:\Python313\Lib\socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 761, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 436, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 424, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 85, in do_GET
+    self._blob()
+    ~~~~~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 166, in _blob
+    self.wfile.write(piece)
+    ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 840, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+ConnectionAbortedError: [WinError 10053] An established connection was aborted by the software in your host machine
+----------------------------------------
+.----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 62766)
+Traceback (most recent call last):
+  File "C:\Python313\Lib\socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 761, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 436, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 424, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 85, in do_GET
+    self._blob()
+    ~~~~~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 166, in _blob
+    self.wfile.write(piece)
+    ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 840, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
+----------------------------------------
+...----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 62780)
+Traceback (most recent call last):
+  File "C:\Python313\Lib\socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 761, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 436, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Python313\Lib\http\server.py", line 424, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 85, in do_GET
+    self._blob()
+    ~~~~~~~~~~^^
+  File "C:\Users\r00st\Documents\Projects\SculptR\tests\support.py", line 166, in _blob
+    self.wfile.write(piece)
+    ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Python313\Lib\socketserver.py", line 840, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+ConnectionAbortedError: [WinError 10053] An established connection was aborted by the software in your host machine
+----------------------------------------
+.........................................2026-11-26T13:22:07.810+02:00 INFO bridge_session session=bb51c84a87f25a68cf594b64e4090011 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpg5znsynl\models
+2026-11-26T13:22:07.815+02:00 INFO engine_started session=bb51c84a87f25a68cf594b64e4090011 pid=5840
+2026-11-26T13:22:07.824+02:00 INFO bridge_stop session=bb51c84a87f25a68cf594b64e4090011 pid=2400 reason=first_stop
+2026-11-26T13:22:08.100+02:00 INFO job_archived session=bb51c84a87f25a68cf594b64e4090011 pid=2400 job=bfcf1f8d9c0d422288d884a71a68914b status=completed
+2026-11-26T13:22:08.107+02:00 INFO engine_exit_record_kept session=bb51c84a87f25a68cf594b64e4090011 pid=5840 reason=first_stop
+2026-11-26T13:22:08.109+02:00 INFO bridge_stop session=bb51c84a87f25a68cf594b64e4090011 pid=2400 reason=second_stop
+2026-11-26T13:22:08.114+02:00 INFO bridge_stop session=bb51c84a87f25a68cf594b64e4090011 pid=2400 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpg5znsynl'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:08.120+02:00 INFO bridge_session session=0751aca6d06a07677e2cf523429b99d7 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmppqyes9kg\models
+2026-11-26T13:22:08.125+02:00 INFO engine_started session=0751aca6d06a07677e2cf523429b99d7 pid=5696
+2026-11-26T13:22:08.134+02:00 INFO submit session=0751aca6d06a07677e2cf523429b99d7 pid=2400 action=storage_cleanup job=04b10e884d9148be98151fd5f6cb2f83
+2026-11-26T13:22:08.410+02:00 INFO bridge_stop session=0751aca6d06a07677e2cf523429b99d7 pid=2400 reason=after_cleanup
+2026-11-26T13:22:08.472+02:00 INFO job_archived session=0751aca6d06a07677e2cf523429b99d7 pid=2400 job=c7f0466ad0ae4a8cb38c7a9d92fc6dc8 status=completed
+2026-11-26T13:22:08.480+02:00 INFO engine_exit_record_kept session=0751aca6d06a07677e2cf523429b99d7 pid=5696 reason=after_cleanup
+2026-11-26T13:22:08.488+02:00 INFO bridge_stop session=0751aca6d06a07677e2cf523429b99d7 pid=2400 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmppqyes9kg'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:08.493+02:00 INFO bridge_session session=ecaf59f3696eca413ee416c6e901d614 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpnjl1z566\models
+2026-11-26T13:22:08.499+02:00 INFO engine_started session=ecaf59f3696eca413ee416c6e901d614 pid=1100
+2026-11-26T13:22:08.765+02:00 INFO submit session=ecaf59f3696eca413ee416c6e901d614 pid=2400 action=storage_cleanup job=f0ed5e7107934253900344e3ea92ae78
+2026-11-26T13:22:09.046+02:00 INFO submit session=ecaf59f3696eca413ee416c6e901d614 pid=2400 action=storage_cleanup job=e4e44f9d2cbb4136a79d69698637681d
+2026-11-26T13:22:09.315+02:00 INFO submit session=ecaf59f3696eca413ee416c6e901d614 pid=2400 action=storage_cleanup job=2acebca574f94b86bc2c11520654de2c
+2026-11-26T13:22:09.582+02:00 INFO bridge_stop session=ecaf59f3696eca413ee416c6e901d614 pid=2400 reason=test_teardown
+2026-11-26T13:22:09.700+02:00 INFO job_archived session=ecaf59f3696eca413ee416c6e901d614 pid=2400 job=4126d503edee44ab83fa50e77d1f213e status=completed
+2026-11-26T13:22:09.707+02:00 INFO engine_exit_record_kept session=ecaf59f3696eca413ee416c6e901d614 pid=1100 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpnjl1z566'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:09.714+02:00 INFO bridge_session session=f5c9b714a9c737a10da1cb6fcd187480 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmp6dpokthh\models
+2026-11-26T13:22:09.719+02:00 INFO engine_started session=f5c9b714a9c737a10da1cb6fcd187480 pid=12640
+2026-11-26T13:22:09.996+02:00 INFO bridge_stop session=f5c9b714a9c737a10da1cb6fcd187480 pid=2400 reason=test_teardown
+2026-11-26T13:22:10.050+02:00 INFO job_archived session=f5c9b714a9c737a10da1cb6fcd187480 pid=2400 job=44c39d4cd5224586961c523e3b5e6d2e status=completed
+2026-11-26T13:22:10.057+02:00 INFO engine_exit_record_kept session=f5c9b714a9c737a10da1cb6fcd187480 pid=12640 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmp6dpokthh'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:10.063+02:00 INFO bridge_session session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpmlcg6sm8\models
+2026-11-26T13:22:10.068+02:00 INFO engine_started session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=17004
+2026-11-26T13:22:10.072+02:00 INFO submit session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 action=storage_cleanup job=bb07c3c1a978435486a3bb8c66cc3922
+2026-11-26T13:22:10.353+02:00 INFO submit session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 action=storage_cleanup job=5a27ee858f6b46a486bd181681696e8d
+2026-11-26T13:22:10.621+02:00 INFO submit session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 action=storage_cleanup job=aab87536a36140ee90c198050ca0a26c
+2026-11-26T13:22:10.887+02:00 INFO bridge_stop session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 reason=test_teardown
+2026-11-26T13:22:10.937+02:00 INFO job_archived session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=2400 job=427ad84aebb94147895212269cfa324e status=completed
+2026-11-26T13:22:10.944+02:00 INFO engine_exit_record_kept session=9ef83554d9f5daeb604b1bfeda1c1a75 pid=17004 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpmlcg6sm8'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:10.951+02:00 INFO bridge_session session=a420c4f39f726e9fa66b481f1c9fa3e6 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpkdw5fh7n\models
+2026-11-26T13:22:10.956+02:00 INFO engine_started session=a420c4f39f726e9fa66b481f1c9fa3e6 pid=14044
+2026-11-26T13:22:10.966+02:00 INFO bridge_stop session=a420c4f39f726e9fa66b481f1c9fa3e6 pid=2400 reason=integration_stop_2
+2026-11-26T13:22:11.207+02:00 INFO job_archived session=a420c4f39f726e9fa66b481f1c9fa3e6 pid=2400 job=89a81f3efc32463eb57886a7cc716561 status=completed
+2026-11-26T13:22:11.213+02:00 INFO engine_exit_record_kept session=a420c4f39f726e9fa66b481f1c9fa3e6 pid=14044 reason=integration_stop_2
+2026-11-26T13:22:11.216+02:00 INFO bridge_session session=46ebe204aa1653b7c7dd2501df0d3368 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpkdw5fh7n\models
+2026-11-26T13:22:11.221+02:00 INFO engine_started session=46ebe204aa1653b7c7dd2501df0d3368 pid=13396
+2026-11-26T13:22:11.231+02:00 INFO bridge_stop session=46ebe204aa1653b7c7dd2501df0d3368 pid=2400 reason=test_teardown
+2026-11-26T13:22:11.488+02:00 INFO job_archived session=46ebe204aa1653b7c7dd2501df0d3368 pid=2400 job=da823268e9d348688e91e58744ea8ce0 status=completed
+2026-11-26T13:22:11.496+02:00 INFO engine_exit_record_kept session=46ebe204aa1653b7c7dd2501df0d3368 pid=13396 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpkdw5fh7n'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:11.502+02:00 INFO bridge_session session=fafbe199f98ebda5fe0352018ec0d1e4 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpa40ge04n\models
+2026-11-26T13:22:11.508+02:00 INFO engine_started session=fafbe199f98ebda5fe0352018ec0d1e4 pid=11828
+2026-11-26T13:22:11.791+02:00 INFO bridge_stop session=fafbe199f98ebda5fe0352018ec0d1e4 pid=2400 reason=test_teardown
+2026-11-26T13:22:11.859+02:00 INFO job_archived session=fafbe199f98ebda5fe0352018ec0d1e4 pid=2400 job=ade16e4b9cff4b92b183edf6dcd36ef5 status=completed
+2026-11-26T13:22:11.867+02:00 INFO engine_exit_record_kept session=fafbe199f98ebda5fe0352018ec0d1e4 pid=11828 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpa40ge04n'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:11.874+02:00 INFO bridge_session session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmp75346ghl\models
+2026-11-26T13:22:11.879+02:00 INFO engine_started session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=14756
+2026-11-26T13:22:11.887+02:00 INFO bridge_stop session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=2400 reason=integration_stop
+2026-11-26T13:22:12.169+02:00 INFO job_archived session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=2400 job=d4e44e0895a3403d9e25e2db6bba28f5 status=completed
+2026-11-26T13:22:12.176+02:00 INFO engine_exit_record_kept session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=14756 reason=integration_stop
+2026-11-26T13:22:12.188+02:00 INFO bridge_stop session=dd7252fed01c7e8cbe7e3f0a466f0e55 pid=2400 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmp75346ghl'>
+  _warnings.warn(warn_message, ResourceWarning)
+2026-11-26T13:22:12.193+02:00 INFO bridge_session session=a84f55742cbacfc6776ef9afb5356a1c pid=2400 model_root=C:\Users\r00st\AppData\Local\Temp\tmpplm1i0ew\models
+2026-11-26T13:22:12.198+02:00 INFO engine_started session=a84f55742cbacfc6776ef9afb5356a1c pid=9576
+2026-11-26T13:22:12.199+02:00 INFO bridge_stop session=a84f55742cbacfc6776ef9afb5356a1c pid=2400 reason=test_teardown
+2026-11-26T13:22:12.462+02:00 INFO job_archived session=a84f55742cbacfc6776ef9afb5356a1c pid=2400 job=8c0c8ace73a245ee9ac2dd9e22f46c74 status=completed
+2026-11-26T13:22:12.470+02:00 INFO engine_exit_record_kept session=a84f55742cbacfc6776ef9afb5356a1c pid=9576 reason=test_teardown
+.C:\Python313\Lib\tempfile.py:936: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpplm1i0ew'>
+  _warnings.warn(warn_message, ResourceWarning)
+................C:\Python313\Lib\unittest\case.py:606: ResourceWarning: unclosed file <_io.TextIOWrapper name=3 encoding='cp1252'>
+  if method() is not None:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+..........................<frozen ntpath>:112: ResourceWarning: unclosed file <_io.FileIO name=3 mode='rb' closefd=True>
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.....................................................................................2026-11-26T13:22:20.903+02:00 INFO shutdown_grace_exceeded reason=disable_request grace=3.500
+2026-11-26T13:22:20.904+02:00 INFO engine_already_gone pid=9911 reason=[Errno 22] the child terminate already stopped severity=warning
+2026-11-26T13:22:20.910+02:00 INFO bridge_stop reason=__del__
+.2026-11-26T13:22:20.914+02:00 INFO shutdown_grace_exceeded reason=disable_request grace=3.500
+2026-11-26T13:22:20.914+02:00 INFO engine_unkillable pid=4321
+2026-11-26T13:22:20.922+02:00 INFO bridge_stop reason=__del__
+..2026-11-26T13:22:20.949+02:00 INFO engine_start session=C:\Users\r00st\AppData\Local\Temp\tmpw1icfdlc\sessions\nonce-1 pid=2400 models=C:\Users\r00st\AppData\Local\Temp\tmpw1icfdlc\models client_lifetime_supported=false http_timeout=60.000 max_downloads=2
+2026-11-26T13:22:20.952+02:00 INFO storage_cleanup_startup session=nonce-1 pid=2400 considered=0 bytes=0 removed=0 reclaimed=0 sculptr_bytes=12 foreign_bytes=0 shared_bytes=0 errors=0
+2026-11-26T13:22:20.963+02:00 INFO job_state session=nonce-1 pid=2400 job=job-stop status=completed phase=shutdown message=Engine stopped
+2026-11-26T13:22:22.477+02:00 INFO workers_abandoned session=nonce-1 pid=2400 workers=sculptr-hung-worker grace=1.500
+2026-11-26T13:22:22.478+02:00 INFO engine_lock_held session=nonce-1 pid=2400 workers=sculptr-hung-worker severity=warning
+2026-11-26T13:22:22.479+02:00 INFO engine_exit session=nonce-1 pid=2400 reason=disable_request interrupted=[]
+C:\Python313\Lib\unittest\case.py:606: ResourceWarning: unclosed file <_io.TextIOWrapper name='C:\\Users\\r00st\\AppData\\Local\\Temp\\tmpw1icfdlc\\models\\.sculptr\\engine.lock' mode='a+' encoding='utf-8'>
+  if method() is not None:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.........................................................................................................................................................
+----------------------------------------------------------------------
+Ran 528 tests in 52.102s
+
+OK

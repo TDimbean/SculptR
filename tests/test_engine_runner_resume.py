@@ -39,7 +39,13 @@ from sculptr.transfers import (
 )
 
 MODEL_ID = "some-model"
-PROFILE_NAMES = ("hunyuan", "hi3d")
+# The fixture must describe what the CURRENT manifest pins, because a record whose
+# identity the manifest no longer derives is history (superseded), not resumable.
+# Deriving it here keeps the invariant under test -- "an interrupted runner
+# install resumes through provisioning" -- true for whatever profiles exist.
+from sculptr.runtime_manifest import PROFILES as RUNNER_PROFILES
+
+PROFILE_NAMES = tuple(RUNNER_PROFILES)
 
 
 def pinned():
@@ -159,6 +165,21 @@ class Routing(unittest.TestCase):
             self.assertEqual(second.commands[0]["transfer_id"], identifier)
             self.assertEqual(second.commands[0]["action"], "runtime_install")
             self.assertNotEqual(second.commands[0]["job_id"], first.commands[0]["job_id"])
+            # A resumed transaction must not restart from zero: the bytes the
+            # dead engine had committed stay credited in the durable record, and
+            # a fresh sweep has no right to overwrite them.
+            resumed = TransferStateJournal(str(models)).load(identifier)
+            offsets = {
+                str(name): int(entry.get("offset") or 0)
+                for name, entry in resumed["files"].items()
+            }
+            self.assertGreaterEqual(sum(offsets.values()), 3_000, msg="committed bytes were reset")
+            payload = second.commands[0].get("payload", {})
+            self.assertEqual(
+                set(str(key) for key in payload),
+                {"profiles"},
+                msg="the resume asked for more than the worker set -- a fresh byte payload would restart the transfer",
+            )
 
     def test_a_model_transfer_still_resumes_through_the_download_channel(self) -> None:
         entries = pinned()

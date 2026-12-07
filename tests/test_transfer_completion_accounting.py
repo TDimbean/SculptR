@@ -268,7 +268,10 @@ class AlreadyInstalledManifest(unittest.TestCase):
                 root,
                 model,
                 client,
-                lambda *args: None,
+                # The verifier's progress hook now also carries the bounded
+                # `files=(done, total)` keyword; the stub accepts whatever the
+                # verifier reports, the assertions below stay about the bytes.
+                lambda *args, **_kwargs: None,
                 lambda: False,
                 marker_path=root / "install.json",
                 hooks=hooks.as_hooks(),

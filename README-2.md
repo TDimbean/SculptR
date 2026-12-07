@@ -48,7 +48,7 @@ Both pages print those license URLs as plain text; Blender panels have no clicka
 
 ## Requirements
 
-- **Blender 4.2.1 or newer**, as declared by `blender_manifest.toml`.
+- **Blender 5.3**, the currently targeted version (`blender_manifest.toml` still declares `4.2.1` as its minimum; bump the manifest together with this target).
 - Enough free disk space for the selected models, runtime environments, temporary files, and outputs.
 - Internet access for model downloads and model checks.
 - Blender's **Online Access** setting enabled when downloading models.
